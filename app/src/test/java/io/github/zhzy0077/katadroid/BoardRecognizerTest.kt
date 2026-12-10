@@ -1,15 +1,21 @@
 package io.github.zhzy0077.katadroid
 
 import io.github.zhzy0077.katadroid.assistant.BoardCalibration
+import io.github.zhzy0077.katadroid.assistant.BoardGridLocator
 import io.github.zhzy0077.katadroid.assistant.BoardRecognizer
 import io.github.zhzy0077.katadroid.assistant.NextPlayerMode
 import io.github.zhzy0077.katadroid.assistant.RecognizedBoard
 import io.github.zhzy0077.katadroid.assistant.ScreenPoint
 import io.github.zhzy0077.katadroid.assistant.defaultBoardCalibration
+import io.github.zhzy0077.katadroid.assistant.winRatePercentages
+import io.github.zhzy0077.katadroid.engine.AnalysisCandidate
 import io.github.zhzy0077.katadroid.engine.GoRules
+import io.github.zhzy0077.katadroid.engine.PositionAnalysis
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -65,7 +71,7 @@ class BoardRecognizerTest {
         invalid.forEach { assertThrows(IllegalArgumentException::class.java) { it() } }
         assertThrows(IllegalArgumentException::class.java) { RecognizedBoard(List(360) { 0 }) }
         assertThrows(IllegalArgumentException::class.java) {
-            RecognizedBoard(List(361) { if (it == 0) 3 else 0 })
+            RecognizedBoard(List(361) { if (it == 0) 4 else 0 })
         }
     }
 
@@ -94,6 +100,64 @@ class BoardRecognizerTest {
         assertEquals(1, equal.toPosition(NextPlayerMode.AUTO, GoRules.CHINESE, 7.5f).nextPlayer)
         val otherBalance = RecognizedBoard(List(361) { if (it == 0 || it == 20) 1 else 0 })
         assertEquals(1, otherBalance.toPosition(NextPlayerMode.AUTO, GoRules.CHINESE, 7.5f).nextPlayer)
+    }
+
+    @Test
+    fun uncertainStoneIsNotEmptyAndCannotReceiveCandidates() {
+        val uncertainMove = 9 + 9 * 19
+        val colors = MutableList(361) { 0 }.apply {
+            this[0] = 1
+            this[1] = 2
+            this[uncertainMove] = 3
+        }
+        val board = RecognizedBoard(colors)
+        assertEquals(1, board.unknownCount)
+        assertFalse(board.isCertainlyEmpty(uncertainMove))
+        assertTrue(board.isCertainlyEmpty(2))
+        assertThrows(IllegalArgumentException::class.java) {
+            board.toPosition(NextPlayerMode.BLACK, GoRules.CHINESE, 7.5f)
+        }
+
+        val analysisBoard = RecognizedBoard(colors.map { if (it == 3) 0 else it })
+        val position = analysisBoard.toPosition(NextPlayerMode.BLACK, GoRules.CHINESE, 7.5f)
+        val candidates = listOf(0, 1, uncertainMove, 2, 361).mapIndexed { index, move ->
+            AnalysisCandidate(('A' + index).toString(), move, 20, 60f, 1f, listOf(move))
+        }
+        val analysis = PositionAnalysis(position, 100, 62.5f, 1.2f, 1.1f, candidates, "test")
+        assertEquals(listOf(2, 361), board.filterUnsafeCandidates(analysis).candidates.map { it.move })
+    }
+
+    @Test
+    fun occupiedPatchWithUncertainColorBecomesUnknownInsteadOfEmpty() {
+        val size = 400
+        val calibration = BoardCalibration(0.05f, 0.05f, 0.95f, 0.95f)
+        val uncertainMove = 9 + 9 * 19
+        val pixel = woodBoardPixel(size, calibration, 0, mapOf(uncertainMove to rgb(115, 115, 115)))
+        val recognized = BoardRecognizer.recognize(size, size, calibration, 0, pixel)
+        assertEquals(3, recognized.colors[uncertainMove])
+        assertFalse(recognized.isCertainlyEmpty(uncertainMove))
+    }
+
+    @Test
+    fun gridLocatorRefinesCalibrationOnlyWithLineEvidence() {
+        val size = 400
+        val actual = BoardCalibration(0.1f, 0.1f, 0.9f, 0.9f)
+        val initial = BoardCalibration(0.1222f, 0.1222f, 0.9222f, 0.9222f)
+        val located = BoardGridLocator.locate(size, size, initial, woodBoardPixel(size, actual, 0, emptyMap()))
+        assertTrue(located != null)
+        val refined = located!!
+        assertEquals(actual.left, refined.left, 0.025f)
+        assertEquals(actual.top, refined.top, 0.025f)
+        assertEquals(actual.right, refined.right, 0.025f)
+        assertEquals(actual.bottom, refined.bottom, 0.025f)
+        assertNull(BoardGridLocator.locate(size, size, initial) { _, _ -> rgb(196, 150, 85) })
+    }
+
+    @Test
+    fun winRateBarUsesBlackPerspectiveAndComplementaryPercentages() {
+        assertEquals(64 to 36, winRatePercentages(63.6f))
+        assertEquals(0 to 100, winRatePercentages(0.49f))
+        assertEquals(100 to 0, winRatePercentages(99.6f))
     }
 
     @Test

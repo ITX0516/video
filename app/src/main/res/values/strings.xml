@@ -237,7 +237,7 @@
     <string name="assistant_title">Floating analysis</string>
     <string name="assistant_local_title">On-device board assistant</string>
     <string name="assistant_entry_hint">Project KataGo candidates over another Go app</string>
-    <string name="assistant_description">Recognize a calibrated 19×19 board from the screen, analyze stable positions locally and project A / B / C candidates back onto the original board.</string>
+    <string name="assistant_description">Recognize a calibrated 19×19 board from the screen, refine its grid automatically, analyze stable positions locally and project safe A / B / C candidates back onto the original board.</string>
     <string name="assistant_privacy">Screen frames are processed in memory only. They are never saved or uploaded, and no network connection is used.</string>
     <string name="assistant_manual_only">Manual moves only: no accessibility service, automatic clicking, online account or cloud service.</string>
     <string name="assistant_status_title">Assistant status</string>
@@ -259,7 +259,7 @@
     <string name="assistant_next_player_hint">Auto alternates from the stone counts. Choose Black or White explicitly for handicap or unusual positions.</string>
     <string name="assistant_rotation">Board orientation</string>
     <string name="assistant_how_to">Usage</string>
-    <string name="assistant_instructions">1. Grant overlay access, start the assistant and approve screen capture.\n2. Open your Go app. On first use, drag handles 1 and 2 to the upper-left and lower-right corner intersections, then tap Finish.\n3. Keep the board uncovered. Candidates appear after two matching frames and local KataGo analysis.\n4. Play moves yourself in the original app. Use Calibrate again after changing board layout; rotating the display stops the assistant so it can be restarted safely.</string>
+    <string name="assistant_instructions">1. Grant overlay access, start the assistant and approve screen capture.\n2. Open your Go app. On first use, drag handles 1 and 2 to the upper-left and lower-right corner intersections, then tap Finish. Grid lines refine the frame automatically when their evidence is clear.\n3. Compare the floating mini-board with the real board. Orange crosses are uncertain intersections: they are not treated as empty and candidates are never projected onto them.\n4. The black/white bar shows KataGo’s current win-rate estimate. Play moves yourself in the original app. Use Calibrate again after changing board layout; rotating the display stops the assistant so it can be restarted safely.</string>
     <string name="assistant_engine_hint">Uses the current model, backend, rules, komi and search budget. Recognition supports 19×19 boards with visible stone/background contrast.</string>
     <string name="assistant_notification_channel">Local board assistant</string>
     <string name="assistant_notification_title">KataDroid floating analysis</string>
@@ -267,10 +267,15 @@
     <string name="assistant_status_stopped">Stopped</string>
     <string name="assistant_status_calibrating">Drag handles 1 and 2 to the corner intersections</string>
     <string name="assistant_status_recognizing">Waiting for a stable board</string>
+    <string name="assistant_status_review">Check orange uncertain points on the mini-board</string>
     <string name="assistant_status_analyzing">Analyzing locally</string>
     <string name="assistant_status_ready">Candidates projected</string>
     <string name="assistant_status_paused">Paused while KataDroid is open</string>
     <string name="assistant_status_error">Assistant error</string>
-    <string name="assistant_status_format">%1$s · Black %2$d · White %3$d · %4$d visits</string>
+    <string name="assistant_status_format">%1$s · Black %2$d · White %3$d · Uncertain %4$d · %5$d visits</string>
     <string name="assistant_error_format">%1$s: %2$s</string>
+    <string name="assistant_preview_waiting">Waiting for board</string>
+    <string name="assistant_black_percent">Black %1$s%%</string>
+    <string name="assistant_white_percent">White %1$s%%</string>
+    <string name="assistant_preview_description">Recognized board: %1$d black, %2$d white and %3$d uncertain intersections. Orange crosses are uncertain and cannot receive candidates.</string>
 </resources>

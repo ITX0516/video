@@ -42,6 +42,7 @@ import io.github.zhzy0077.katadroid.engine.EngineUiState
 import io.github.zhzy0077.katadroid.engine.FileAnalysisStore
 import io.github.zhzy0077.katadroid.engine.KataGoModel
 import io.github.zhzy0077.katadroid.engine.KataGoSession
+import io.github.zhzy0077.katadroid.engine.PositionAnalysis
 import io.github.zhzy0077.katadroid.engine.openSelectedSession
 import io.github.zhzy0077.katadroid.ui.AppPreferences
 import java.io.File
@@ -59,6 +60,7 @@ internal enum class LocalAssistantStatus(@param:StringRes val labelRes: Int) {
     STOPPED(R.string.assistant_status_stopped),
     WAITING_CALIBRATION(R.string.assistant_status_calibrating),
     RECOGNIZING(R.string.assistant_status_recognizing),
+    REVIEW_BOARD(R.string.assistant_status_review),
     ANALYZING(R.string.assistant_status_analyzing),
     READY(R.string.assistant_status_ready),
     PAUSED(R.string.assistant_status_paused),
@@ -70,6 +72,7 @@ internal data class LocalAssistantUiState(
     val status: LocalAssistantStatus = LocalAssistantStatus.STOPPED,
     val blackStones: Int = 0,
     val whiteStones: Int = 0,
+    val unknownStones: Int = 0,
     val visits: Int = 0,
     val error: String? = null,
 )
@@ -87,6 +90,7 @@ internal class LocalAssistantService : Service() {
     private lateinit var controlView: LinearLayout
     private lateinit var controlParams: WindowManager.LayoutParams
     private lateinit var statusView: TextView
+    private lateinit var previewView: AssistantBoardPreviewView
     private lateinit var calibrateButton: Button
 
     private var projection: MediaProjection? = null
@@ -102,8 +106,10 @@ internal class LocalAssistantService : Service() {
     @Volatile private var calibration: BoardCalibration? = null
     @Volatile private var quarterTurns = 0
     private var lastCaptureAt = 0L
+    @Volatile private var recognitionGeneration = 0L
     @Volatile private var pendingBoard: RecognizedBoard? = null
     @Volatile private var currentPosition: AnalysisPosition? = null
+    private var currentAnalysis: PositionAnalysis? = null
     private var terminalError: String? = null
 
     override fun onCreate() {
@@ -179,10 +185,12 @@ internal class LocalAssistantService : Service() {
 
     private fun createOverlays() {
         overlayView = AssistantOverlayView(this)
+        // Do not capture our own markers and mini-board as input to the next recognition frame.
         overlayParams = WindowManager.LayoutParams(
             displayWidth, displayHeight, WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
-                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
+                WindowManager.LayoutParams.FLAG_SECURE,
             PixelFormat.TRANSLUCENT,
         ).apply {
             gravity = Gravity.TOP or Gravity.START
@@ -195,14 +203,18 @@ internal class LocalAssistantService : Service() {
         windowManager.addView(overlayView, overlayParams)
 
         controlView = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(10), dp(4), dp(4), dp(4))
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(dp(10), dp(4), dp(4), dp(8))
             background = GradientDrawable().apply {
                 setColor(0xF2F7F5F0.toInt())
                 cornerRadius = dp(18).toFloat()
             }
             elevation = dp(8).toFloat()
+        }
+        val buttons = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
         }
         statusView = TextView(this).apply {
             setTextColor(0xFF24352B.toInt())
@@ -210,20 +222,24 @@ internal class LocalAssistantService : Service() {
             maxWidth = dp(150)
             setPadding(dp(4), 0, dp(6), 0)
         }
-        controlView.addView(statusView)
+        buttons.addView(statusView)
         calibrateButton = Button(this).apply {
             setText(R.string.assistant_calibrate)
             setOnClickListener { if (calibrating) finishCalibration() else startCalibration() }
         }
-        controlView.addView(calibrateButton)
-        controlView.addView(Button(this).apply {
+        buttons.addView(calibrateButton)
+        buttons.addView(Button(this).apply {
             setText(R.string.assistant_stop)
             setOnClickListener { stopSelf() }
         })
+        controlView.addView(buttons)
+        previewView = AssistantBoardPreviewView(this)
+        controlView.addView(previewView)
         controlParams = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                WindowManager.LayoutParams.FLAG_SECURE,
             PixelFormat.TRANSLUCENT,
         ).apply {
             gravity = Gravity.TOP or Gravity.START
@@ -232,7 +248,7 @@ internal class LocalAssistantService : Service() {
         }
         installPanelDragging()
         windowManager.addView(controlView, controlParams)
-        overlayView.update(calibration!!, quarterTurns, null, true)
+        overlayView.update(calibration!!, quarterTurns, null, null, true)
         updateOverlayVisibility()
     }
 
@@ -241,7 +257,7 @@ internal class LocalAssistantService : Service() {
         var startY = 0
         var startRawX = 0f
         var startRawY = 0f
-        statusView.setOnTouchListener { _, event ->
+        val listener = View.OnTouchListener { _, event ->
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     startX = controlParams.x; startY = controlParams.y
@@ -257,11 +273,14 @@ internal class LocalAssistantService : Service() {
                 else -> false
             }
         }
+        statusView.setOnTouchListener(listener)
+        previewView.setOnTouchListener(listener)
     }
 
     private fun startCalibration() {
         if (!running || appForeground) return
         calibrating = true
+        calibration = AssistantPreferences.loadCalibration(this, displayWidth, displayHeight)
         resetRecognition()
         overlayView.setCalibrating(true)
         overlayParams.flags = overlayParams.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
@@ -294,15 +313,30 @@ internal class LocalAssistantService : Service() {
             return
         }
         lastCaptureAt = now
+        val generation = recognitionGeneration
         val image = reader.acquireLatestImage() ?: return
         var bitmap: Bitmap? = null
         try {
             bitmap = bitmap(image)
-            val recognized = BoardRecognizer.recognize(bitmap, checkNotNull(calibration), quarterTurns)
-            processBoard(recognized)
+            val previousCalibration = checkNotNull(calibration)
+            val effectiveCalibration = BoardGridLocator.locate(
+                bitmap.width, bitmap.height, previousCalibration,
+            ) { x, y -> bitmap.getPixel(x, y) } ?: previousCalibration
+            val recognized = BoardRecognizer.recognize(bitmap, effectiveCalibration, quarterTurns)
+            mainHandler.post {
+                if (generation != recognitionGeneration || !running || appForeground || calibrating || !calibrated) {
+                    return@post
+                }
+                calibration = effectiveCalibration
+                processBoard(recognized)
+            }
         } catch (error: Exception) {
             Log.e("KataDroidAssistant", "Unable to recognize the current board", error)
-            mainHandler.post { fail(error.message ?: getString(R.string.assistant_recognition_failed)) }
+            mainHandler.post {
+                if (generation == recognitionGeneration && running && !calibrating) {
+                    fail(error.message ?: getString(R.string.assistant_recognition_failed))
+                }
+            }
         } finally {
             bitmap?.recycle()
             image.close()
@@ -311,19 +345,36 @@ internal class LocalAssistantService : Service() {
 
     private fun processBoard(board: RecognizedBoard) {
         val previous = pendingBoard
+        val unchanged = previous?.colors == board.colors
         pendingBoard = board
-        if (previous?.colors != board.colors) {
+        val result = currentAnalysis?.takeIf { unchanged && it.position == currentPosition }
+        overlayView.update(checkNotNull(calibration), quarterTurns, board, result,
+            AppPreferences.load(this).candidates)
+        previewView.update(board, result)
+        if (!unchanged) {
             currentPosition = null
             updateAnalysisTarget()
             publishState {
-                it.copy(status = LocalAssistantStatus.RECOGNIZING, blackStones = board.blackCount,
-                    whiteStones = board.whiteCount, visits = 0, error = null)
+                it.copy(status = if (board.unknownCount > 0) LocalAssistantStatus.REVIEW_BOARD
+                    else LocalAssistantStatus.RECOGNIZING,
+                    blackStones = board.blackCount, whiteStones = board.whiteCount,
+                    unknownStones = board.unknownCount, visits = 0, error = null)
+            }
+            return
+        }
+        if (board.unknownCount > 0) {
+            publishState {
+                it.copy(status = LocalAssistantStatus.REVIEW_BOARD, blackStones = board.blackCount,
+                    whiteStones = board.whiteCount, unknownStones = board.unknownCount, visits = 0)
             }
             return
         }
         val settings = AppPreferences.load(this)
         val position = board.toPosition(AssistantPreferences.nextPlayer(this), settings.rules, settings.komi)
-        publishState { it.copy(blackStones = board.blackCount, whiteStones = board.whiteCount) }
+        publishState {
+            it.copy(blackStones = board.blackCount, whiteStones = board.whiteCount,
+                unknownStones = board.unknownCount)
+        }
         if (position != currentPosition) {
             currentPosition = position
             updateAnalysisTarget()
@@ -358,7 +409,9 @@ internal class LocalAssistantService : Service() {
                 ?: state.analyses[target.key]
         }
         val showCandidates = AppPreferences.load(this).candidates
-        overlayView.update(checkNotNull(calibration), quarterTurns, result, showCandidates)
+        currentAnalysis = result
+        overlayView.update(checkNotNull(calibration), quarterTurns, pendingBoard, result, showCandidates)
+        previewView.update(pendingBoard, result)
         when {
             appForeground -> publishState { it.copy(status = LocalAssistantStatus.PAUSED) }
             calibrating || !calibrated -> publishState { it.copy(status = LocalAssistantStatus.WAITING_CALIBRATION) }
@@ -379,16 +432,22 @@ internal class LocalAssistantService : Service() {
         val status = getString(state.status.labelRes)
         statusView.text = if (state.status == LocalAssistantStatus.ERROR && state.error != null)
             getString(R.string.assistant_error_format, status, state.error.take(80))
-        else getString(R.string.assistant_status_format, status, state.blackStones, state.whiteStones, state.visits)
+        else getString(R.string.assistant_status_format, status, state.blackStones, state.whiteStones,
+            state.unknownStones, state.visits)
     }
 
     private fun resetRecognition() {
+        recognitionGeneration++
         pendingBoard = null
         lastCaptureAt = 0L
         currentPosition = null
-        if (::overlayView.isInitialized) overlayView.update(checkNotNull(calibration), quarterTurns, null, true)
+        currentAnalysis = null
+        if (::overlayView.isInitialized) {
+            overlayView.update(checkNotNull(calibration), quarterTurns, null, null, true)
+            previewView.update(null, null)
+        }
         updateAnalysisTarget()
-        publishState { it.copy(visits = 0, error = null) }
+        publishState { it.copy(unknownStones = 0, visits = 0, error = null) }
     }
 
     private fun updateOverlayVisibility() {

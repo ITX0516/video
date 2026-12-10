@@ -3,7 +3,9 @@ package io.github.zhzy0077.katadroid.assistant
 import android.graphics.Bitmap
 import io.github.zhzy0077.katadroid.engine.AnalysisPosition
 import io.github.zhzy0077.katadroid.engine.GoRules
+import io.github.zhzy0077.katadroid.engine.PositionAnalysis
 import kotlin.math.PI
+import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.min
@@ -13,27 +15,34 @@ import kotlin.math.sin
 private const val BOARD_SIZE = 361
 private const val GRID_INTERVALS = 18
 private const val CENTER_RADIUS = 0.30f
-private const val RING_RADIUS = 0.60f
+private const val RING_RADIUS = 0.64f
 private const val CENTER_SAMPLES = 21
-private const val RING_SAMPLES = 16
-private const val BLACK_MAX_LUMINANCE = 85f
-private const val BLACK_MIN_CONTRAST = 40f
-private const val WHITE_MIN_LUMINANCE = 190f
-private const val WHITE_MAX_SATURATION = 0.20f
-private const val WHITE_MIN_CONTRAST = 35f
+private const val RING_SAMPLES = 24
+private const val MIN_OCCUPANCY_CONTRAST = 16f
+private const val MIN_COLOR_CONTRAST = 25f
+private const val MAX_WHITE_SATURATION = 0.34f
 
 enum class NextPlayerMode { AUTO, BLACK, WHITE }
 
+/** Color 3 is deliberately unknown, not empty: it is visible in the preview and blocks candidates. */
 data class RecognizedBoard(val colors: List<Int>) {
     init {
         require(colors.size == BOARD_SIZE) { "A board must contain exactly 361 intersections" }
-        require(colors.all { it in 0..2 }) { "Intersection colors must be 0, 1, or 2" }
+        require(colors.all { it in 0..3 }) { "Intersection colors must be 0, 1, 2, or 3 (unknown)" }
     }
 
     val blackCount: Int get() = colors.count { it == 1 }
     val whiteCount: Int get() = colors.count { it == 2 }
+    val unknownCount: Int get() = colors.count { it == 3 }
+
+    fun isCertainlyEmpty(move: Int) = move in colors.indices && colors[move] == 0
+
+    fun filterUnsafeCandidates(analysis: PositionAnalysis): PositionAnalysis = analysis.copy(
+        candidates = analysis.candidates.filter { it.move == 361 || isCertainlyEmpty(it.move) },
+    )
 
     fun toPosition(mode: NextPlayerMode, rules: GoRules, komi: Float): AnalysisPosition {
+        require(unknownCount == 0) { "Uncertain intersections must be resolved before analysis" }
         val initialPlayer = when (mode) {
             NextPlayerMode.BLACK -> 1
             NextPlayerMode.WHITE -> 2
@@ -72,48 +81,75 @@ object BoardRecognizer {
         val gridSpacing = min(boardWidth, boardHeight) / GRID_INTERVALS
         val centerRadius = gridSpacing * CENTER_RADIUS
         val ringRadius = gridSpacing * RING_RADIUS
-        val centerLuminances = FloatArray(CENTER_SAMPLES)
-        val centerSaturations = FloatArray(CENTER_SAMPLES)
-        val ringLuminances = FloatArray(RING_SAMPLES)
+        val samples = Array(BOARD_SIZE) { move ->
+            sampleIntersection(pixel, width, height, calibration.point(move, width, height, quarterTurns),
+                centerRadius, ringRadius)
+        }
+        // Empty crossings provide a robust estimate of local sampling noise. Stones remain outliers.
+        val noise = median(FloatArray(BOARD_SIZE) { samples[it].contrast })
+        val occupancyThreshold = (noise * 2.5f + 8f).coerceIn(MIN_OCCUPANCY_CONTRAST, 32f)
+        val colorThreshold = max(MIN_COLOR_CONTRAST, occupancyThreshold + 5f)
         val colors = IntArray(BOARD_SIZE)
-
         for (move in 0 until BOARD_SIZE) {
-            val center = calibration.point(move, width, height, quarterTurns)
-            var index = 0
-            for (gridY in -2..2) {
-                for (gridX in -2..2) {
-                    if (gridX * gridX + gridY * gridY > 5) continue
-                    val color = sample(
-                        pixel, width, height,
-                        center.x + gridX * centerRadius / 2.25f,
-                        center.y + gridY * centerRadius / 2.25f,
-                    )
-                    centerLuminances[index] = luminance(color)
-                    centerSaturations[index] = saturation(color)
-                    index++
-                }
-            }
-            for (sampleIndex in 0 until RING_SAMPLES) {
-                val angle = 2.0 * PI * sampleIndex / RING_SAMPLES
-                val color = sample(
-                    pixel, width, height,
-                    center.x + (cos(angle) * ringRadius).toFloat(),
-                    center.y + (sin(angle) * ringRadius).toFloat(),
-                )
-                ringLuminances[sampleIndex] = luminance(color)
-            }
-            val centerLuminance = median(centerLuminances)
-            val centerSaturation = median(centerSaturations)
-            val ringLuminance = median(ringLuminances)
+            val value = samples[move]
+            val darkContrast = value.ringLuminance - value.centerLuminance
+            val lightContrast = -darkContrast
             colors[move] = when {
-                centerLuminance <= BLACK_MAX_LUMINANCE &&
-                    ringLuminance - centerLuminance >= BLACK_MIN_CONTRAST -> 1
-                centerLuminance >= WHITE_MIN_LUMINANCE && centerSaturation <= WHITE_MAX_SATURATION &&
-                    centerLuminance - ringLuminance >= WHITE_MIN_CONTRAST -> 2
+                darkContrast >= colorThreshold &&
+                    value.centerLuminance <= min(125f, value.ringLuminance * 0.70f) -> 1
+                lightContrast >= colorThreshold &&
+                    value.centerLuminance >= max(145f, value.ringLuminance * 1.16f) &&
+                    value.centerSaturation <= MAX_WHITE_SATURATION -> 2
+                value.contrast >= occupancyThreshold -> 3
                 else -> 0
             }
         }
         return RecognizedBoard(colors.asList())
+    }
+
+    private data class IntersectionSample(
+        val centerLuminance: Float,
+        val centerSaturation: Float,
+        val ringLuminance: Float,
+    ) {
+        val contrast: Float get() = abs(centerLuminance - ringLuminance)
+    }
+
+    private fun sampleIntersection(
+        pixel: (x: Int, y: Int) -> Int,
+        width: Int,
+        height: Int,
+        center: ScreenPoint,
+        centerRadius: Float,
+        ringRadius: Float,
+    ): IntersectionSample {
+        val centerLuminances = FloatArray(CENTER_SAMPLES)
+        val centerSaturations = FloatArray(CENTER_SAMPLES)
+        val ringLuminances = FloatArray(RING_SAMPLES)
+        var index = 0
+        for (gridY in -2..2) {
+            for (gridX in -2..2) {
+                if (gridX * gridX + gridY * gridY > 5) continue
+                val color = sample(
+                    pixel, width, height,
+                    center.x + gridX * centerRadius / 2.25f,
+                    center.y + gridY * centerRadius / 2.25f,
+                )
+                centerLuminances[index] = luminance(color)
+                centerSaturations[index] = saturation(color)
+                index++
+            }
+        }
+        for (sampleIndex in 0 until RING_SAMPLES) {
+            val angle = 2.0 * PI * sampleIndex / RING_SAMPLES
+            val color = sample(
+                pixel, width, height,
+                center.x + (cos(angle) * ringRadius).toFloat(),
+                center.y + (sin(angle) * ringRadius).toFloat(),
+            )
+            ringLuminances[sampleIndex] = luminance(color)
+        }
+        return IntersectionSample(median(centerLuminances), median(centerSaturations), median(ringLuminances))
     }
 
     private fun sample(

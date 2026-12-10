@@ -85,7 +85,8 @@ internal fun LocalAssistantScreen(onBack: () -> Unit) {
                 Text(resources.getString(state.status.labelRes), color = GoColors.Ink)
                 if (state.running) {
                     Hint(resources.getString(R.string.assistant_status_format,
-                        resources.getString(state.status.labelRes), state.blackStones, state.whiteStones, state.visits))
+                        resources.getString(state.status.labelRes), state.blackStones, state.whiteStones,
+                        state.unknownStones, state.visits))
                 }
                 state.error?.let { Hint(resources.getString(R.string.assistant_error_format, resources.getString(R.string.assistant_status_error), it)) }
             }

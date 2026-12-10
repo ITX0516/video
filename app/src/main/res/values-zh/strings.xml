@@ -237,7 +237,7 @@
     <string name="assistant_title">悬浮分析</string>
     <string name="assistant_local_title">本机棋盘助手</string>
     <string name="assistant_entry_hint">把 KataGo 候选点投影到其他围棋 App 的棋盘上</string>
-    <string name="assistant_description">从屏幕识别校准后的 19 路棋盘，在本机分析稳定局面，再把 A / B / C 候选点投影回原棋盘。</string>
+    <string name="assistant_description">从屏幕识别校准后的 19 路棋盘并自动微调网格，在本机分析稳定局面，再把确认安全的 A / B / C 候选点投影回原棋盘。</string>
     <string name="assistant_privacy">屏幕画面仅在内存中处理，不保存、不上传，也不使用网络。</string>
     <string name="assistant_manual_only">仅手动落子：不使用无障碍服务、自动点击、在线账号或云端服务。</string>
     <string name="assistant_status_title">助手状态</string>
@@ -259,7 +259,7 @@
     <string name="assistant_next_player_hint">自动模式根据黑白子数交替判断。让子棋或特殊局面可手动指定黑方或白方。</string>
     <string name="assistant_rotation">棋盘方向</string>
     <string name="assistant_how_to">使用方法</string>
-    <string name="assistant_instructions">1. 允许悬浮窗，启动助手并同意屏幕捕获。\n2. 打开围棋 App。首次使用时，把 1、2 两个手柄分别拖到棋盘左上、右下的角点交叉处，再点“完成”。\n3. 保持棋盘无遮挡。连续两帧一致并完成本机 KataGo 分析后，即显示候选点。\n4. 在原 App 中自行落子。棋盘布局变化后请重新校准；旋转屏幕会停止助手，需重新启动以确保位置准确。</string>
+    <string name="assistant_instructions">1. 允许悬浮窗，启动助手并同意屏幕捕获。\n2. 打开围棋 App。首次使用时，把 1、2 两个手柄分别拖到棋盘左上、右下的角点交叉处，再点“完成”。网格线证据清晰时会自动微调识别框。\n3. 对照悬浮小棋盘与实际棋盘。橙色叉号是不确定的交叉点，不会被当作空点，也不会在其上投影候选。\n4. 黑白胜率条显示 KataGo 对当前局面的估计。请在原 App 中自行落子。棋盘布局变化后请重新校准；旋转屏幕会停止助手，需重新启动以确保位置准确。</string>
     <string name="assistant_engine_hint">使用当前模型、后端、规则、贴目和搜索预算。识别适用于棋子与背景对比清晰的 19 路棋盘。</string>
     <string name="assistant_notification_channel">本机棋盘助手</string>
     <string name="assistant_notification_title">KataDroid 悬浮分析</string>
@@ -267,10 +267,15 @@
     <string name="assistant_status_stopped">已停止</string>
     <string name="assistant_status_calibrating">把 1、2 手柄拖到棋盘角点交叉处</string>
     <string name="assistant_status_recognizing">等待棋盘画面稳定</string>
+    <string name="assistant_status_review">请检查小棋盘上的橙色未知点</string>
     <string name="assistant_status_analyzing">正在本机分析</string>
     <string name="assistant_status_ready">候选点已投影</string>
     <string name="assistant_status_paused">KataDroid 打开时已暂停</string>
     <string name="assistant_status_error">助手错误</string>
-    <string name="assistant_status_format">%1$s · 黑 %2$d · 白 %3$d · %4$d visits</string>
+    <string name="assistant_status_format">%1$s · 黑 %2$d · 白 %3$d · 未知 %4$d · %5$d visits</string>
     <string name="assistant_error_format">%1$s：%2$s</string>
+    <string name="assistant_preview_waiting">等待识别棋盘</string>
+    <string name="assistant_black_percent">黑 %1$s%%</string>
+    <string name="assistant_white_percent">白 %1$s%%</string>
+    <string name="assistant_preview_description">识别棋盘：黑棋 %1$d 子，白棋 %2$d 子，%3$d 个不确定交叉点。橙色叉号表示不确定，不会在其上显示候选点。</string>
 </resources>

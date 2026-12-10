@@ -20,6 +20,7 @@ internal class AssistantOverlayView(context: Context) : View(context) {
     private var calibration = BoardCalibration(.05f, .2f, .95f, .8f)
     private var quarterTurns = 0
     private var analysis: PositionAnalysis? = null
+    private var board: RecognizedBoard? = null
     private var showCandidates = true
     private var calibrating = false
     private var draggedCorner = -1
@@ -39,9 +40,16 @@ internal class AssistantOverlayView(context: Context) : View(context) {
         strokeWidth = 2f
     }
 
-    fun update(calibration: BoardCalibration, quarterTurns: Int, analysis: PositionAnalysis?, showCandidates: Boolean) {
+    fun update(
+        calibration: BoardCalibration,
+        quarterTurns: Int,
+        board: RecognizedBoard?,
+        analysis: PositionAnalysis?,
+        showCandidates: Boolean,
+    ) {
         this.calibration = calibration
         this.quarterTurns = quarterTurns
+        this.board = board
         this.analysis = analysis
         this.showCandidates = showCandidates
         invalidate()
@@ -61,7 +69,8 @@ internal class AssistantOverlayView(context: Context) : View(context) {
     }
 
     private fun drawCandidates(canvas: Canvas) {
-        val result = analysis ?: return
+        val recognized = board ?: return
+        val result = recognized.filterUnsafeCandidates(analysis ?: return)
         val player = result.position.nextPlayer
         val bestWinRate = result.candidates.maxOfOrNull { it.winRateFor(player) } ?: return
         val horizontalSpacing = (calibration.right - calibration.left) * width / 18f
