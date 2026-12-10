@@ -350,7 +350,7 @@ internal class LocalAssistantService : Service() {
         val result = currentAnalysis?.takeIf { unchanged && it.position == currentPosition }
         overlayView.update(checkNotNull(calibration), quarterTurns, board, result,
             AppPreferences.load(this).candidates)
-        previewView.update(board, result)
+        previewView.update(board, result, quarterTurns)
         if (!unchanged) {
             currentPosition = null
             updateAnalysisTarget()
@@ -411,7 +411,7 @@ internal class LocalAssistantService : Service() {
         val showCandidates = AppPreferences.load(this).candidates
         currentAnalysis = result
         overlayView.update(checkNotNull(calibration), quarterTurns, pendingBoard, result, showCandidates)
-        previewView.update(pendingBoard, result)
+        previewView.update(pendingBoard, result, quarterTurns)
         when {
             appForeground -> publishState { it.copy(status = LocalAssistantStatus.PAUSED) }
             calibrating || !calibrated -> publishState { it.copy(status = LocalAssistantStatus.WAITING_CALIBRATION) }

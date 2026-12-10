@@ -20,14 +20,17 @@ internal fun winRatePercentages(blackWinRate: Float): Pair<Int, Int> {
 internal class AssistantBoardPreviewView(context: Context) : View(context) {
     private var board: RecognizedBoard? = null
     private var blackWinRate: Float? = null
+    private var quarterTurns = 0
+    private val previewGrid = BoardCalibration(0f, 0f, 1f, 1f)
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.rgb(36, 53, 43)
         textAlign = Paint.Align.CENTER
     }
 
-    fun update(board: RecognizedBoard?, analysis: PositionAnalysis?) {
+    fun update(board: RecognizedBoard?, analysis: PositionAnalysis?, quarterTurns: Int = 0) {
         this.board = board
+        this.quarterTurns = quarterTurns
         blackWinRate = analysis?.blackWinRate?.coerceIn(0f, 100f)
         contentDescription = context.getString(
             R.string.assistant_preview_description,
@@ -95,8 +98,9 @@ internal class AssistantBoardPreviewView(context: Context) : View(context) {
         for (move in 0..360) {
             val color = stones.colors[move]
             if (color == 0) continue
-            val x = left + move % 19 * spacing
-            val y = top + move / 19 * spacing
+            val point = previewGrid.point(move, 18, 18, quarterTurns)
+            val x = left + point.x * spacing
+            val y = top + point.y * spacing
             paint.style = Paint.Style.FILL
             paint.color = when (color) {
                 1 -> Color.rgb(24, 27, 25)

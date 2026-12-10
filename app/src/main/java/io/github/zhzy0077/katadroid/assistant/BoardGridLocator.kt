@@ -87,10 +87,10 @@ object BoardGridLocator {
             scores[BOARD_LINES + line] = lineScore(width, height, left, right, y, false, spacingY, pixel)
         }
         scores.sort()
-        // Ignore the weakest lines, which may be hidden by stones or adjacent UI.
-        val count = scores.size / 2
+        // Ignore only the weakest lines, which may be hidden by stones or adjacent UI.
+        val count = scores.size * 3 / 4
         var total = 0f
-        for (index in scores.size / 4 until scores.size / 4 + count) total += scores[index]
+        for (index in scores.size - count until scores.size) total += scores[index]
         return total / count
     }
 
