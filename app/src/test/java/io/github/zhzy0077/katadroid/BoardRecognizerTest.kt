@@ -1,0 +1,183 @@
+package io.github.zhzy0077.katadroid
+
+import io.github.zhzy0077.katadroid.assistant.BoardCalibration
+import io.github.zhzy0077.katadroid.assistant.BoardRecognizer
+import io.github.zhzy0077.katadroid.assistant.NextPlayerMode
+import io.github.zhzy0077.katadroid.assistant.RecognizedBoard
+import io.github.zhzy0077.katadroid.assistant.ScreenPoint
+import io.github.zhzy0077.katadroid.assistant.defaultBoardCalibration
+import io.github.zhzy0077.katadroid.engine.GoRules
+import kotlin.math.abs
+import kotlin.math.roundToInt
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class BoardRecognizerTest {
+    @Test
+    fun defaultCalibrationIsCenteredSquareWithMargins() {
+        val portrait = defaultBoardCalibration(1000, 2000)
+        assertEquals(0.05f, portrait.left, 0.0001f)
+        assertEquals(0.95f, portrait.right, 0.0001f)
+        assertEquals(0.275f, portrait.top, 0.0001f)
+        assertEquals(0.725f, portrait.bottom, 0.0001f)
+        assertEquals(900f, (portrait.right - portrait.left) * 1000, 0.001f)
+        assertEquals(900f, (portrait.bottom - portrait.top) * 2000, 0.001f)
+
+        val landscape = defaultBoardCalibration(2000, 1000)
+        assertEquals(0.5f, (landscape.left + landscape.right) / 2f, 0.0001f)
+        assertEquals(0.5f, (landscape.top + landscape.bottom) / 2f, 0.0001f)
+        assertEquals(900f, (landscape.right - landscape.left) * 2000, 0.001f)
+        assertEquals(900f, (landscape.bottom - landscape.top) * 1000, 0.001f)
+    }
+
+    @Test
+    fun pointRotatesAllCornersClockwiseAndNormalizesQuarterTurns() {
+        val calibration = BoardCalibration(0.1f, 0.2f, 0.9f, 0.8f)
+        val corners = listOf(0, 18, 360, 342)
+        val expected = listOf(
+            listOf(point(10, 20), point(90, 20), point(90, 80), point(10, 80)),
+            listOf(point(90, 20), point(90, 80), point(10, 80), point(10, 20)),
+            listOf(point(90, 80), point(10, 80), point(10, 20), point(90, 20)),
+            listOf(point(10, 80), point(10, 20), point(90, 20), point(90, 80)),
+        )
+        for ((cornerIndex, move) in corners.withIndex()) {
+            for (turns in 0..3) {
+                assertPoint(expected[cornerIndex][turns], calibration.point(move, 100, 100, turns))
+            }
+        }
+        assertPoint(calibration.point(0, 100, 100, 3), calibration.point(0, 100, 100, -1))
+        assertPoint(calibration.point(360, 100, 100, 1), calibration.point(360, 100, 100, 5))
+    }
+
+    @Test
+    fun invalidCalibrationsAndRecognizedColorsAreRejected() {
+        val invalid = listOf<() -> BoardCalibration>(
+            { BoardCalibration(0.5f, 0f, 0.5f, 1f) },
+            { BoardCalibration(0.8f, 0f, 0.2f, 1f) },
+            { BoardCalibration(0f, 0.5f, 1f, 0.5f) },
+            { BoardCalibration(-0.1f, 0f, 1f, 1f) },
+            { BoardCalibration(0f, 0f, 1.1f, 1f) },
+            { BoardCalibration(Float.NaN, 0f, 1f, 1f) },
+            { BoardCalibration(0f, 0f, Float.POSITIVE_INFINITY, 1f) },
+        )
+        invalid.forEach { assertThrows(IllegalArgumentException::class.java) { it() } }
+        assertThrows(IllegalArgumentException::class.java) { RecognizedBoard(List(360) { 0 }) }
+        assertThrows(IllegalArgumentException::class.java) {
+            RecognizedBoard(List(361) { if (it == 0) 3 else 0 })
+        }
+    }
+
+    @Test
+    fun positionContainsOnlyInitialStonesAndUsesRequestedNextPlayer() {
+        val board = RecognizedBoard(MutableList(361) { 0 }.apply {
+            this[0] = 1
+            this[20] = 1
+            this[360] = 2
+        })
+        assertEquals(2, board.blackCount)
+        assertEquals(1, board.whiteCount)
+
+        val automatic = board.toPosition(NextPlayerMode.AUTO, GoRules.JAPANESE, 6.5f)
+        assertEquals(listOf(0, 20), automatic.initialBlack)
+        assertEquals(listOf(360), automatic.initialWhite)
+        assertTrue(automatic.moves.isEmpty())
+        assertEquals(2, automatic.initialPlayer)
+        assertEquals(2, automatic.nextPlayer)
+        assertEquals(GoRules.JAPANESE, automatic.rules)
+        assertEquals(6.5f, automatic.komi, 0f)
+        assertEquals(1, board.toPosition(NextPlayerMode.BLACK, GoRules.CHINESE, 7.5f).nextPlayer)
+        assertEquals(2, board.toPosition(NextPlayerMode.WHITE, GoRules.CHINESE, 7.5f).nextPlayer)
+
+        val equal = RecognizedBoard(List(361) { if (it == 0) 1 else if (it == 360) 2 else 0 })
+        assertEquals(1, equal.toPosition(NextPlayerMode.AUTO, GoRules.CHINESE, 7.5f).nextPlayer)
+        val otherBalance = RecognizedBoard(List(361) { if (it == 0 || it == 20) 1 else 0 })
+        assertEquals(1, otherBalance.toPosition(NextPlayerMode.AUTO, GoRules.CHINESE, 7.5f).nextPlayer)
+    }
+
+    @Test
+    fun syntheticWoodBoardFindsStonesButNotGridLinesAtEveryRotation() {
+        val size = 400
+        val calibration = BoardCalibration(0.05f, 0.05f, 0.95f, 0.95f)
+        val blackMove = 3 + 3 * 19
+        val whiteMove = 15 + 3 * 19
+        val emptyMove = 9 + 9 * 19
+        val stones = mapOf(blackMove to rgb(35, 30, 25), whiteMove to rgb(238, 236, 228))
+        val expected = MutableList(361) { 0 }.apply {
+            this[blackMove] = 1
+            this[whiteMove] = 2
+        }
+
+        for (turns in 0..3) {
+            val pixel = woodBoardPixel(size, calibration, turns, stones)
+            val recognized = BoardRecognizer.recognize(size, size, calibration, turns, pixel)
+            assertEquals("Rotation $turns", expected, recognized.colors)
+            assertEquals(0, recognized.colors[emptyMove])
+        }
+    }
+
+    @Test
+    fun uniformWhiteOrPaleBackgroundDoesNotInventWhiteStones() {
+        val width = 320
+        val height = 240
+        val calibration = BoardCalibration(0f, 0f, 1f, 1f)
+        for (background in listOf(rgb(255, 255, 255), rgb(232, 225, 211))) {
+            val recognized = BoardRecognizer.recognize(width, height, calibration) { x, y ->
+                assertTrue(x in 0 until width)
+                assertTrue(y in 0 until height)
+                background
+            }
+            assertTrue(recognized.colors.all { it == 0 })
+            assertEquals(0, recognized.whiteCount)
+        }
+    }
+
+    private fun woodBoardPixel(
+        size: Int,
+        calibration: BoardCalibration,
+        quarterTurns: Int,
+        stones: Map<Int, Int>,
+    ): (Int, Int) -> Int {
+        val wood = rgb(196, 150, 85)
+        val grid = rgb(85, 64, 35)
+        val left = calibration.left * size
+        val top = calibration.top * size
+        val right = calibration.right * size
+        val bottom = calibration.bottom * size
+        val spacing = (right - left) / 18f
+        val stoneRadiusSquared = (spacing * 0.40f) * (spacing * 0.40f)
+        val stonePixels = stones.map { (move, color) ->
+            val center = calibration.point(move, size, size, quarterTurns)
+            Triple(center.x, center.y, color)
+        }
+        return { x, y ->
+            val stone = stonePixels.firstOrNull { (centerX, centerY, _) ->
+                val dx = x - centerX
+                val dy = y - centerY
+                dx * dx + dy * dy <= stoneRadiusSquared
+            }
+            if (stone != null) {
+                stone.third
+            } else {
+                val column = ((x - left) / spacing).roundToInt()
+                val row = ((y - top) / spacing).roundToInt()
+                val onVertical = column in 0..18 && x >= left && x <= right && y >= top && y <= bottom &&
+                    abs(x - (left + column * spacing)) <= 0.75f
+                val onHorizontal = row in 0..18 && x >= left && x <= right && y >= top && y <= bottom &&
+                    abs(y - (top + row * spacing)) <= 0.75f
+                if (onVertical || onHorizontal) grid else wood
+            }
+        }
+    }
+
+    private fun rgb(red: Int, green: Int, blue: Int): Int =
+        (0xff shl 24) or (red shl 16) or (green shl 8) or blue
+
+    private fun point(x: Int, y: Int) = ScreenPoint(x.toFloat(), y.toFloat())
+
+    private fun assertPoint(expected: ScreenPoint, actual: ScreenPoint) {
+        assertEquals(expected.x, actual.x, 0.0001f)
+        assertEquals(expected.y, actual.y, 0.0001f)
+    }
+}

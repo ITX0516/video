@@ -1,0 +1,509 @@
+package io.github.zhzy0077.katadroid.assistant
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.content.res.Configuration
+import android.graphics.Bitmap
+import android.graphics.PixelFormat
+import android.graphics.drawable.GradientDrawable
+import android.hardware.display.DisplayManager
+import android.media.Image
+import android.media.ImageReader
+import android.media.projection.MediaProjection
+import android.media.projection.MediaProjectionManager
+import android.os.Handler
+import android.os.HandlerThread
+import android.os.IBinder
+import android.os.Looper
+import android.os.SystemClock
+import android.provider.Settings
+import android.util.Log
+import android.view.Gravity
+import android.view.MotionEvent
+import android.view.View
+import android.view.WindowManager
+import android.widget.Button
+import android.widget.LinearLayout
+import android.widget.TextView
+import androidx.annotation.StringRes
+import io.github.zhzy0077.katadroid.MainActivity
+import io.github.zhzy0077.katadroid.NpuProbe
+import io.github.zhzy0077.katadroid.R
+import io.github.zhzy0077.katadroid.engine.AnalysisController
+import io.github.zhzy0077.katadroid.engine.AnalysisPosition
+import io.github.zhzy0077.katadroid.engine.EnginePhase
+import io.github.zhzy0077.katadroid.engine.EngineUiState
+import io.github.zhzy0077.katadroid.engine.FileAnalysisStore
+import io.github.zhzy0077.katadroid.engine.KataGoModel
+import io.github.zhzy0077.katadroid.engine.KataGoSession
+import io.github.zhzy0077.katadroid.engine.openSelectedSession
+import io.github.zhzy0077.katadroid.ui.AppPreferences
+import java.io.File
+import kotlin.math.roundToInt
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+
+internal enum class LocalAssistantStatus(@param:StringRes val labelRes: Int) {
+    STOPPED(R.string.assistant_status_stopped),
+    WAITING_CALIBRATION(R.string.assistant_status_calibrating),
+    RECOGNIZING(R.string.assistant_status_recognizing),
+    ANALYZING(R.string.assistant_status_analyzing),
+    READY(R.string.assistant_status_ready),
+    PAUSED(R.string.assistant_status_paused),
+    ERROR(R.string.assistant_status_error),
+}
+
+internal data class LocalAssistantUiState(
+    val running: Boolean = false,
+    val status: LocalAssistantStatus = LocalAssistantStatus.STOPPED,
+    val blackStones: Int = 0,
+    val whiteStones: Int = 0,
+    val visits: Int = 0,
+    val error: String? = null,
+)
+
+/** MediaProjection and all recognition stay in this process; no frames are persisted or sent elsewhere. */
+internal class LocalAssistantService : Service() {
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private lateinit var captureThread: HandlerThread
+    private lateinit var captureHandler: Handler
+    private lateinit var controller: AnalysisController
+    private lateinit var windowManager: WindowManager
+    private lateinit var overlayView: AssistantOverlayView
+    private lateinit var overlayParams: WindowManager.LayoutParams
+    private lateinit var controlView: LinearLayout
+    private lateinit var controlParams: WindowManager.LayoutParams
+    private lateinit var statusView: TextView
+    private lateinit var calibrateButton: Button
+
+    private var projection: MediaProjection? = null
+    private var projectionCallback: MediaProjection.Callback? = null
+    private var virtualDisplay: android.hardware.display.VirtualDisplay? = null
+    private var imageReader: ImageReader? = null
+    private var displayWidth = 0
+    private var displayHeight = 0
+    @Volatile private var running = false
+    @Volatile private var appForeground = true
+    @Volatile private var calibrating = false
+    @Volatile private var calibrated = false
+    @Volatile private var calibration: BoardCalibration? = null
+    @Volatile private var quarterTurns = 0
+    private var lastCaptureAt = 0L
+    @Volatile private var pendingBoard: RecognizedBoard? = null
+    @Volatile private var currentPosition: AnalysisPosition? = null
+    private var terminalError: String? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        instance = this
+        KataGoModel.refresh(this)
+        windowManager = getSystemService(WindowManager::class.java)
+        val bounds = windowManager.maximumWindowMetrics.bounds
+        displayWidth = bounds.width()
+        displayHeight = bounds.height()
+        captureThread = HandlerThread("katadroid-screen-recognition")
+        captureThread.start()
+        captureHandler = Handler(captureThread.looper)
+        controller = AnalysisController(
+            factory = { config ->
+                openSelectedSession(config, NpuProbe.hasRuntimeLibraries(this)) { accelerator ->
+                    KataGoSession.open(this, accelerator, config.model)
+                }
+            },
+            store = FileAnalysisStore(File(filesDir, "assistant-analysis-cache.json")),
+        )
+        scope.launch { controller.state.collect { renderEngine(it) } }
+        scope.launch { mutableUiState.collect { renderControls(it) } }
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        when (intent?.action) {
+            ACTION_STOP -> stopSelf()
+            ACTION_START -> if (!running) startAssistant(intent)
+        }
+        return START_NOT_STICKY
+    }
+
+    private fun startAssistant(intent: Intent) {
+        if (!Settings.canDrawOverlays(this)) {
+            fail(getString(R.string.assistant_overlay_required))
+            return
+        }
+        val resultData = intent.getParcelableExtra(EXTRA_RESULT_DATA, Intent::class.java)
+        val resultCode = intent.getIntExtra(EXTRA_RESULT_CODE, 0)
+        if (resultData == null) {
+            fail(getString(R.string.assistant_capture_required))
+            return
+        }
+        try {
+            createNotificationChannel()
+            startForeground(NOTIFICATION_ID, notification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)
+            running = true
+            calibrated = AssistantPreferences.calibrated(this)
+            quarterTurns = AssistantPreferences.quarterTurns(this)
+            calibration = AssistantPreferences.loadCalibration(this, displayWidth, displayHeight)
+            createOverlays()
+            val manager = getSystemService(MediaProjectionManager::class.java)
+            projection = manager.getMediaProjection(resultCode, resultData)
+            val callback = object : MediaProjection.Callback() {
+                override fun onStop() { mainHandler.post { if (running) stopSelf() } }
+            }
+            projectionCallback = callback
+            projection?.registerCallback(callback, mainHandler)
+            val reader = ImageReader.newInstance(displayWidth, displayHeight, PixelFormat.RGBA_8888, 2)
+            imageReader = reader
+            reader.setOnImageAvailableListener({ onFrameAvailable(it) }, captureHandler)
+            virtualDisplay = projection?.createVirtualDisplay(
+                "KataDroid local assistant", displayWidth, displayHeight, resources.displayMetrics.densityDpi,
+                DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, reader.surface, null, captureHandler,
+            )
+            publishState { it.copy(running = true, status = if (calibrated) LocalAssistantStatus.RECOGNIZING else LocalAssistantStatus.WAITING_CALIBRATION) }
+        } catch (error: Exception) {
+            Log.e("KataDroidAssistant", "Unable to start local assistant", error)
+            fail(error.message ?: getString(R.string.assistant_start_failed))
+        }
+    }
+
+    private fun createOverlays() {
+        overlayView = AssistantOverlayView(this)
+        overlayParams = WindowManager.LayoutParams(
+            displayWidth, displayHeight, WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+            PixelFormat.TRANSLUCENT,
+        ).apply {
+            gravity = Gravity.TOP or Gravity.START
+            layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+        }
+        overlayView.onCalibrationChanged = { value ->
+            calibration = value
+            AssistantPreferences.saveCalibration(this, value, complete = false)
+        }
+        windowManager.addView(overlayView, overlayParams)
+
+        controlView = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(10), dp(4), dp(4), dp(4))
+            background = GradientDrawable().apply {
+                setColor(0xF2F7F5F0.toInt())
+                cornerRadius = dp(18).toFloat()
+            }
+            elevation = dp(8).toFloat()
+        }
+        statusView = TextView(this).apply {
+            setTextColor(0xFF24352B.toInt())
+            textSize = 12f
+            maxWidth = dp(150)
+            setPadding(dp(4), 0, dp(6), 0)
+        }
+        controlView.addView(statusView)
+        calibrateButton = Button(this).apply {
+            setText(R.string.assistant_calibrate)
+            setOnClickListener { if (calibrating) finishCalibration() else startCalibration() }
+        }
+        controlView.addView(calibrateButton)
+        controlView.addView(Button(this).apply {
+            setText(R.string.assistant_stop)
+            setOnClickListener { stopSelf() }
+        })
+        controlParams = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            PixelFormat.TRANSLUCENT,
+        ).apply {
+            gravity = Gravity.TOP or Gravity.START
+            x = dp(12)
+            y = dp(72)
+        }
+        installPanelDragging()
+        windowManager.addView(controlView, controlParams)
+        overlayView.update(calibration!!, quarterTurns, null, true)
+        updateOverlayVisibility()
+    }
+
+    private fun installPanelDragging() {
+        var startX = 0
+        var startY = 0
+        var startRawX = 0f
+        var startRawY = 0f
+        statusView.setOnTouchListener { _, event ->
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    startX = controlParams.x; startY = controlParams.y
+                    startRawX = event.rawX; startRawY = event.rawY
+                    true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    controlParams.x = startX + (event.rawX - startRawX).roundToInt()
+                    controlParams.y = startY + (event.rawY - startRawY).roundToInt()
+                    windowManager.updateViewLayout(controlView, controlParams)
+                    true
+                }
+                else -> false
+            }
+        }
+    }
+
+    private fun startCalibration() {
+        if (!running || appForeground) return
+        calibrating = true
+        resetRecognition()
+        overlayView.setCalibrating(true)
+        overlayParams.flags = overlayParams.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
+        windowManager.updateViewLayout(overlayView, overlayParams)
+        calibrateButton.setText(R.string.assistant_finish)
+        publishState { it.copy(status = LocalAssistantStatus.WAITING_CALIBRATION, visits = 0) }
+    }
+
+    private fun finishCalibration() {
+        if (!calibrating) return
+        AssistantPreferences.saveCalibration(this, checkNotNull(calibration), complete = true)
+        calibrated = true
+        calibrating = false
+        overlayView.setCalibrating(false)
+        overlayParams.flags = overlayParams.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+        windowManager.updateViewLayout(overlayView, overlayParams)
+        calibrateButton.setText(R.string.assistant_calibrate)
+        resetRecognition()
+        publishState { it.copy(status = LocalAssistantStatus.RECOGNIZING) }
+    }
+
+    private fun onFrameAvailable(reader: ImageReader) {
+        if (!running || appForeground || calibrating || !calibrated) {
+            reader.acquireLatestImage()?.close()
+            return
+        }
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastCaptureAt < CAPTURE_INTERVAL_MS) {
+            reader.acquireLatestImage()?.close()
+            return
+        }
+        lastCaptureAt = now
+        val image = reader.acquireLatestImage() ?: return
+        var bitmap: Bitmap? = null
+        try {
+            bitmap = bitmap(image)
+            val recognized = BoardRecognizer.recognize(bitmap, checkNotNull(calibration), quarterTurns)
+            processBoard(recognized)
+        } catch (error: Exception) {
+            Log.e("KataDroidAssistant", "Unable to recognize the current board", error)
+            mainHandler.post { fail(error.message ?: getString(R.string.assistant_recognition_failed)) }
+        } finally {
+            bitmap?.recycle()
+            image.close()
+        }
+    }
+
+    private fun processBoard(board: RecognizedBoard) {
+        val previous = pendingBoard
+        pendingBoard = board
+        if (previous?.colors != board.colors) {
+            currentPosition = null
+            updateAnalysisTarget()
+            publishState {
+                it.copy(status = LocalAssistantStatus.RECOGNIZING, blackStones = board.blackCount,
+                    whiteStones = board.whiteCount, visits = 0, error = null)
+            }
+            return
+        }
+        val settings = AppPreferences.load(this)
+        val position = board.toPosition(AssistantPreferences.nextPlayer(this), settings.rules, settings.komi)
+        publishState { it.copy(blackStones = board.blackCount, whiteStones = board.whiteCount) }
+        if (position != currentPosition) {
+            currentPosition = position
+            updateAnalysisTarget()
+        }
+    }
+
+    private fun bitmap(image: Image): Bitmap {
+        val plane = image.planes.first()
+        check(plane.pixelStride == 4) { "Unsupported screen capture pixel layout" }
+        val rowWidth = plane.rowStride / plane.pixelStride
+        val padded = Bitmap.createBitmap(rowWidth, image.height, Bitmap.Config.ARGB_8888)
+        padded.copyPixelsFromBuffer(plane.buffer)
+        if (rowWidth == image.width) return padded
+        return Bitmap.createBitmap(padded, 0, 0, image.width, image.height).also { padded.recycle() }
+    }
+
+    private fun updateAnalysisTarget() {
+        val settings = AppPreferences.load(this)
+        controller.setTarget(
+            currentPosition, enabled = true,
+            visible = running && !appForeground && !calibrating && currentPosition != null,
+            maxVisits = settings.maxVisits, config = settings.engineConfig,
+        )
+    }
+
+    private fun renderEngine(state: EngineUiState) {
+        if (!::overlayView.isInitialized) return
+        val position = currentPosition
+        val result = position?.let { target ->
+            state.liveAnalysis?.takeIf { it.position == target }
+                ?: state.completedAnalysis?.takeIf { it.position == target }
+                ?: state.analyses[target.key]
+        }
+        val showCandidates = AppPreferences.load(this).candidates
+        overlayView.update(checkNotNull(calibration), quarterTurns, result, showCandidates)
+        when {
+            appForeground -> publishState { it.copy(status = LocalAssistantStatus.PAUSED) }
+            calibrating || !calibrated -> publishState { it.copy(status = LocalAssistantStatus.WAITING_CALIBRATION) }
+            state.phase == EnginePhase.ERROR -> publishState {
+                it.copy(status = LocalAssistantStatus.ERROR, error = state.error)
+            }
+            result != null -> publishState {
+                it.copy(status = LocalAssistantStatus.READY, visits = result.visits, error = null)
+            }
+            position != null && state.phase in listOf(EnginePhase.STARTING, EnginePhase.ANALYZING) -> publishState {
+                it.copy(status = LocalAssistantStatus.ANALYZING, visits = 0)
+            }
+        }
+    }
+
+    private fun renderControls(state: LocalAssistantUiState) {
+        if (!::statusView.isInitialized) return
+        val status = getString(state.status.labelRes)
+        statusView.text = if (state.status == LocalAssistantStatus.ERROR && state.error != null)
+            getString(R.string.assistant_error_format, status, state.error.take(80))
+        else getString(R.string.assistant_status_format, status, state.blackStones, state.whiteStones, state.visits)
+    }
+
+    private fun resetRecognition() {
+        pendingBoard = null
+        lastCaptureAt = 0L
+        currentPosition = null
+        if (::overlayView.isInitialized) overlayView.update(checkNotNull(calibration), quarterTurns, null, true)
+        updateAnalysisTarget()
+        publishState { it.copy(visits = 0, error = null) }
+    }
+
+    private fun updateOverlayVisibility() {
+        if (!::overlayView.isInitialized) return
+        val visibility = if (appForeground) View.GONE else View.VISIBLE
+        overlayView.visibility = visibility
+        controlView.visibility = visibility
+    }
+
+    private fun publishState(transform: (LocalAssistantUiState) -> LocalAssistantUiState) {
+        mutableUiState.value = transform(mutableUiState.value).copy(running = running)
+    }
+
+    private fun fail(message: String) {
+        terminalError = message
+        publishState { it.copy(status = LocalAssistantStatus.ERROR, error = message) }
+        stopSelf()
+    }
+
+    private fun setApplicationForeground(value: Boolean) {
+        if (!running || appForeground == value) return
+        appForeground = value
+        if (value && calibrating) {
+            calibrating = false
+            overlayView.setCalibrating(false)
+            overlayParams.flags = overlayParams.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+            windowManager.updateViewLayout(overlayView, overlayParams)
+            calibrateButton.setText(R.string.assistant_calibrate)
+        }
+        updateOverlayVisibility()
+        if (value) {
+            updateAnalysisTarget()
+            publishState { it.copy(status = LocalAssistantStatus.PAUSED) }
+        } else {
+            quarterTurns = AssistantPreferences.quarterTurns(this)
+            resetRecognition()
+            if (!calibrated) startCalibration()
+            else publishState { it.copy(status = LocalAssistantStatus.RECOGNIZING) }
+        }
+    }
+
+    private fun createNotificationChannel() {
+        val manager = getSystemService(NotificationManager::class.java)
+        manager.createNotificationChannel(NotificationChannel(CHANNEL_ID, getString(R.string.assistant_notification_channel), NotificationManager.IMPORTANCE_LOW))
+    }
+
+    private fun notification(): Notification {
+        val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        val stop = PendingIntent.getService(this, 1, Intent(this, LocalAssistantService::class.java).setAction(ACTION_STOP), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        return Notification.Builder(this, CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_launcher_monochrome)
+            .setContentTitle(getString(R.string.assistant_notification_title))
+            .setContentText(getString(R.string.assistant_notification_text))
+            .setContentIntent(open)
+            .setOngoing(true)
+            .setCategory(Notification.CATEGORY_SERVICE)
+            .setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE)
+            .addAction(Notification.Action.Builder(null, getString(R.string.assistant_stop), stop).build())
+            .build()
+    }
+
+    private fun dp(value: Int) = (value * resources.displayMetrics.density).roundToInt()
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        if (running) stopSelf()
+    }
+
+    override fun onDestroy() {
+        running = false
+        if (instance == this) instance = null
+        imageReader?.close()
+        virtualDisplay?.release()
+        projectionCallback?.let { projection?.unregisterCallback(it) }
+        projection?.stop()
+        projection = null
+        if (::overlayView.isInitialized) runCatching { windowManager.removeView(overlayView) }
+        if (::controlView.isInitialized) runCatching { windowManager.removeView(controlView) }
+        controller.close()
+        captureThread.quitSafely()
+        scope.cancel()
+        val error = terminalError
+        mutableUiState.value = LocalAssistantUiState(
+            running = false,
+            status = if (error == null) LocalAssistantStatus.STOPPED else LocalAssistantStatus.ERROR,
+            error = error,
+        )
+        super.onDestroy()
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    companion object {
+        private const val CHANNEL_ID = "local_assistant"
+        private const val NOTIFICATION_ID = 42
+        private const val CAPTURE_INTERVAL_MS = 350L
+        private const val EXTRA_RESULT_CODE = "result_code"
+        private const val EXTRA_RESULT_DATA = "result_data"
+        private const val ACTION_START = "io.github.zhzy0077.katadroid.assistant.START"
+        private const val ACTION_STOP = "io.github.zhzy0077.katadroid.assistant.STOP"
+
+        private val mutableUiState = MutableStateFlow(LocalAssistantUiState())
+        val uiState: StateFlow<LocalAssistantUiState> = mutableUiState.asStateFlow()
+        @Volatile private var instance: LocalAssistantService? = null
+
+        fun startIntent(context: Context, resultCode: Int, resultData: Intent): Intent =
+            Intent(context, LocalAssistantService::class.java).setAction(ACTION_START)
+                .putExtra(EXTRA_RESULT_CODE, resultCode).putExtra(EXTRA_RESULT_DATA, resultData)
+
+        fun stop(context: Context) {
+            context.startService(Intent(context, LocalAssistantService::class.java).setAction(ACTION_STOP))
+        }
+
+        fun setAppForeground(foreground: Boolean) {
+            instance?.setApplicationForeground(foreground)
+        }
+    }
+}
