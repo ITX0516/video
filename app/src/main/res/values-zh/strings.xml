@@ -259,7 +259,7 @@
     <string name="assistant_next_player_hint">自动模式根据黑白子数交替判断。让子棋或特殊局面可手动指定黑方或白方。</string>
     <string name="assistant_rotation">棋盘方向</string>
     <string name="assistant_how_to">使用方法</string>
-    <string name="assistant_instructions">1. 允许悬浮窗，启动助手并同意屏幕捕获。\n2. 助手会根据棋盘网格线自动寻找棋盘。若没有找到，点“校准”并把 1、2 两个手柄拖到左上、右下的角点交叉处；“校准”会先重试自动识别，失败后才等待手动拖动。\n3. 对照悬浮小棋盘与实际棋盘。橙色叉号是不确定的交叉点，不会被当作空点，也不会在其上投影候选。\n4. 黑白胜率条显示 KataGo 对当前局面的估计。请在原 App 中自行落子。旋转屏幕会停止助手，需重新启动。</string>
+    <string name="assistant_instructions">1. 允许悬浮窗，启动助手并同意屏幕捕获。\n2. 助手会根据棋盘网格线自动寻找棋盘。若没有找到，点“校准”并把 1、2 两个手柄拖到左上、右下的角点交叉处；“校准”会先重试自动识别，失败后才等待手动拖动。\n3. 对照悬浮小棋盘与实际棋盘。橙色叉号是不确定的交叉点，按空点参与估计，也不会在其上投影候选。\n4. 黑白胜率条显示 KataGo 对当前局面的估计。请在原 App 中自行落子。旋转屏幕会停止助手，需重新启动。</string>
     <string name="assistant_engine_hint">使用当前模型、后端、规则、贴目和搜索预算。识别适用于棋子与背景对比清晰的 19 路棋盘。</string>
     <string name="assistant_notification_channel">本机棋盘助手</string>
     <string name="assistant_notification_title">KataDroid 悬浮分析</string>
@@ -268,7 +268,7 @@
     <string name="assistant_status_auto_locating">正在自动寻找棋盘网格</string>
     <string name="assistant_status_calibrating">把 1、2 手柄拖到棋盘角点交叉处</string>
     <string name="assistant_status_recognizing">等待棋盘画面稳定</string>
-    <string name="assistant_status_review">请检查小棋盘上的橙色未知点</string>
+    <string name="assistant_status_review">已分析，未知点按空点估计</string>
     <string name="assistant_status_analyzing">正在本机分析</string>
     <string name="assistant_status_ready">候选点已投影</string>
     <string name="assistant_status_paused">KataDroid 打开时已暂停</string>

@@ -23,6 +23,10 @@ private const val MAX_OCCUPANCY_THRESHOLD = 30f
 private const val BLACK_MAX_LUMINANCE = 100f
 private const val WHITE_MIN_LUMINANCE = 180f
 private const val MAX_WHITE_SATURATION = 0.30f
+// Capture boxes and last-move triangles are saturated colors, not black/white stones.
+private const val MARKER_MIN_SATURATION = 0.40f
+private const val MARKER_MIN_LUMINANCE = 55f
+private const val MARKER_MAX_LUMINANCE = 205f
 
 enum class NextPlayerMode { AUTO, BLACK, WHITE }
 
@@ -54,8 +58,11 @@ data class RecognizedBoard(val colors: List<Int>) {
         candidates = analysis.candidates.filter { it.move == 361 || isCertainlyEmpty(it.move) },
     )
 
+    /**
+     * Unknown intersections are treated as empty for analysis (a capture is the common cause) and
+     * stay excluded from candidate projection. The preview still highlights them for review.
+     */
     fun toPosition(mode: NextPlayerMode, rules: GoRules, komi: Float): AnalysisPosition {
-        require(unknownCount == 0) { "Uncertain intersections must be resolved before analysis" }
         val initialPlayer = when (mode) {
             NextPlayerMode.BLACK -> 1
             NextPlayerMode.WHITE -> 2
@@ -112,6 +119,10 @@ object BoardRecognizer {
                 darkContrast >= occupancyThreshold && value.centerLuminance <= BLACK_MAX_LUMINANCE -> 1
                 lightContrast >= occupancyThreshold && value.centerLuminance >= WHITE_MIN_LUMINANCE &&
                     value.centerSaturation <= MAX_WHITE_SATURATION -> 2
+                // A saturated mid-tone mark (capture box, last-move triangle) sits on an empty point.
+                value.contrast >= occupancyThreshold && value.centerSaturation >= MARKER_MIN_SATURATION &&
+                    value.centerLuminance >= MARKER_MIN_LUMINANCE &&
+                    value.centerLuminance <= MARKER_MAX_LUMINANCE -> 0
                 value.contrast >= occupancyThreshold -> 3
                 else -> 0
             }

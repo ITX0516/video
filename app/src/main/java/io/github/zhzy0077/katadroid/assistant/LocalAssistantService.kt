@@ -493,19 +493,15 @@ internal class LocalAssistantService : Service() {
             currentPosition = null
             updateAnalysisTarget()
             publishState {
-                it.copy(status = if (board.unknownCount > 0) LocalAssistantStatus.REVIEW_BOARD
-                    else LocalAssistantStatus.RECOGNIZING,
+                it.copy(status = LocalAssistantStatus.RECOGNIZING,
                     blackStones = board.blackCount, whiteStones = board.whiteCount,
                     unknownStones = board.unknownCount, visits = 0, error = null)
             }
             return
         }
-        if (board.unknownCount > 0) {
-            publishState {
-                it.copy(status = LocalAssistantStatus.REVIEW_BOARD, blackStones = board.blackCount,
-                    whiteStones = board.whiteCount, unknownStones = board.unknownCount, visits = 0)
-            }
-            return
+        publishState {
+            it.copy(blackStones = board.blackCount, whiteStones = board.whiteCount,
+                unknownStones = board.unknownCount)
         }
         val settings = AppPreferences.load(this)
         val position = board.toPosition(AssistantPreferences.nextPlayer(this), settings.rules, settings.komi)
@@ -566,7 +562,8 @@ internal class LocalAssistantService : Service() {
                 it.copy(status = LocalAssistantStatus.ERROR, error = state.error)
             }
             result != null -> publishState {
-                it.copy(status = LocalAssistantStatus.READY, visits = result.visits, error = null)
+                it.copy(status = if ((pendingBoard?.unknownCount ?: 0) > 0) LocalAssistantStatus.REVIEW_BOARD
+                    else LocalAssistantStatus.READY, visits = result.visits, error = null)
             }
             position != null && state.phase in listOf(EnginePhase.STARTING, EnginePhase.ANALYZING) -> publishState {
                 it.copy(status = LocalAssistantStatus.ANALYZING, visits = 0)

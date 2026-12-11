@@ -114,12 +114,11 @@ class BoardRecognizerTest {
         assertEquals(1, board.unknownCount)
         assertFalse(board.isCertainlyEmpty(uncertainMove))
         assertTrue(board.isCertainlyEmpty(2))
-        assertThrows(IllegalArgumentException::class.java) {
-            board.toPosition(NextPlayerMode.BLACK, GoRules.CHINESE, 7.5f)
-        }
 
-        val analysisBoard = RecognizedBoard(colors.map { if (it == 3) 0 else it })
-        val position = analysisBoard.toPosition(NextPlayerMode.BLACK, GoRules.CHINESE, 7.5f)
+        // Unknown points are analyzed as empty (typical after a capture), but never receive candidates.
+        val position = board.toPosition(NextPlayerMode.BLACK, GoRules.CHINESE, 7.5f)
+        assertEquals(listOf(0), position.initialBlack)
+        assertEquals(listOf(1), position.initialWhite)
         val candidates = listOf(0, 1, uncertainMove, 2, 361).mapIndexed { index, move ->
             AnalysisCandidate(('A' + index).toString(), move, 20, 60f, 1f, listOf(move))
         }
@@ -149,6 +148,18 @@ class BoardRecognizerTest {
         val recognized = BoardRecognizer.recognize(size, size, calibration, 0, pixel)
         assertEquals(3, recognized.colors[uncertainMove])
         assertFalse(recognized.isCertainlyEmpty(uncertainMove))
+    }
+
+    @Test
+    fun saturatedCaptureMarkerIsTreatedAsEmptyPoint() {
+        val size = 400
+        val calibration = BoardCalibration(0.05f, 0.05f, 0.95f, 0.95f)
+        val capturedMove = 6 + 14 * 19
+        // A red capture box on an empty intersection must not become an unknown stone.
+        val pixel = woodBoardPixel(size, calibration, 0, mapOf(capturedMove to rgb(214, 60, 52)))
+        val recognized = BoardRecognizer.recognize(size, size, calibration, 0, pixel)
+        assertEquals(0, recognized.colors[capturedMove])
+        assertEquals(0, recognized.unknownCount)
     }
 
     @Test
