@@ -103,24 +103,25 @@ object BoardAutoLocator {
         val minSpacing = shortSide * MIN_SPACING_FRACTION
         val maxSpacing = shortSide * MAX_SPACING_FRACTION
 
-        // Adjacent peak differences vote for the fundamental spacing; skipped lines are the minority.
-        val votes = HashMap<Int, Int>()
-        for (index in 0 until peaks.size - 1) {
-            val difference = (peaks[index + 1] - peaks[index]).toFloat()
-            if (difference < minSpacing || difference > maxSpacing) continue
-            val key = (difference * 2f).roundToInt()
-            votes[key] = (votes[key] ?: 0) + 1
+        // A thick line produces several adjacent peak pixels; merge them into one line position.
+        val lines = mergePeaks(values, peaks, maxSpacing * 0.35f)
+        if (lines.size < MIN_PEAKS) return null
+        val differences = ArrayList<Float>()
+        for (index in 0 until lines.size - 1) {
+            val difference = (lines[index + 1] - lines[index]).toFloat()
+            if (difference >= minSpacing * 0.8f && difference <= maxSpacing) differences.add(difference)
         }
-        val spacingKey = votes.maxByOrNull { it.value }?.key ?: return null
-        val spacing = spacingKey / 2f
+        if (differences.isEmpty()) return null
+        differences.sort()
+        val spacing = differences[differences.size / 2]
 
         var bestSpacing = spacing
-        var bestOrigin = phase(values, peaks, spacing)
+        var bestOrigin = phase(values, lines, spacing)
         var bestScore = score(values, bestOrigin, bestSpacing)
         // Small refinements keep the fit inside real line pixels.
         for (step in -2..2) {
             val candidateSpacing = spacing * (1f + step * 0.01f)
-            val candidateOrigin = phase(values, peaks, candidateSpacing)
+            val candidateOrigin = phase(values, lines, candidateSpacing)
             val candidateScore = score(values, candidateOrigin, candidateSpacing)
             if (candidateScore > bestScore) {
                 bestScore = candidateScore
@@ -133,16 +134,36 @@ object BoardAutoLocator {
         return Fit(bestOrigin, bestSpacing)
     }
 
+    private fun mergePeaks(values: FloatArray, peaks: List<Int>, gap: Float): List<Int> {
+        val merged = ArrayList<Int>()
+        var groupStart = -1
+        var strongest = -1
+        for (peak in peaks) {
+            if (groupStart >= 0 && peak - groupStart <= gap) {
+                if (values[peak] > values[strongest]) strongest = peak
+            } else {
+                if (strongest >= 0) merged.add(strongest)
+                groupStart = peak
+                strongest = peak
+            }
+        }
+        if (strongest >= 0) merged.add(strongest)
+        return merged
+    }
+
     /** Chooses the grid phase that best explains the detected peaks. */
     private fun phase(values: FloatArray, peaks: List<Int>, spacing: Float): Float {
         val scores = HashMap<Int, Float>()
         for (peak in peaks) {
-            val remainder = peak - spacing * (peak / spacing).toInt()
+            var remainder = peak - spacing * (peak / spacing).roundToInt()
+            if (remainder < -spacing / 2f) remainder += spacing
+            if (remainder >= spacing / 2f) remainder -= spacing
             val key = (remainder * 2f).roundToInt()
             scores[key] = (scores[key] ?: 0f) + values[peak]
         }
         val base = (scores.maxByOrNull { it.value }?.key ?: 0) / 2f
         var origin = base
+        while (origin < 0f) origin += spacing
         while (origin >= spacing) origin -= spacing
         var bestOrigin = origin
         var bestScore = score(values, origin, spacing)
