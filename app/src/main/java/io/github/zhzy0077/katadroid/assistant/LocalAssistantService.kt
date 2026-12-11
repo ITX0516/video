@@ -11,6 +11,7 @@ import android.content.pm.ServiceInfo
 import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.PixelFormat
+import android.graphics.RectF
 import android.graphics.drawable.GradientDrawable
 import android.hardware.display.DisplayManager
 import android.media.Image
@@ -46,6 +47,7 @@ import io.github.zhzy0077.katadroid.engine.PositionAnalysis
 import io.github.zhzy0077.katadroid.engine.openSelectedSession
 import io.github.zhzy0077.katadroid.ui.AppPreferences
 import java.io.File
+import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -117,6 +119,12 @@ internal class LocalAssistantService : Service() {
     @Volatile private var manualCalibrationRequested = false
     private var autoLocateFailures = 0
     private var lowSupportStreak = 0
+    // Only a frame confirmed in this session (auto-detected or finished by hand) may be used as a
+    // fallback; a rectangle saved by an older session belongs to a board we cannot vouch for.
+    @Volatile private var calibratedThisSession = false
+    // The opaque control panel is captured with the board, so crossings underneath it must keep
+    // their last verified value instead of reading the panel's cream background as white stones.
+    @Volatile private var panelBounds: RectF? = null
     @Volatile private var captureInFlight = false
     private var emptyFrameStreak = 0
     @Volatile private var recognitionGeneration = 0L
@@ -292,6 +300,11 @@ internal class LocalAssistantService : Service() {
                     windowManager.updateViewLayout(controlView, controlParams)
                     true
                 }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    // Crossings under the panel just changed; take one clean frame soon.
+                    lastCleanCaptureAt = 0L
+                    false
+                }
                 else -> false
             }
         }
@@ -302,15 +315,17 @@ internal class LocalAssistantService : Service() {
     private fun startCalibration() {
         if (!running || appForeground) return
         // Try automatic grid detection first; manual handles remain the fallback.
-        autoCalibrateAttempts = AUTO_CALIBRATE_ATTEMPTS
+        manualCalibrationRequested = true
+        autoLocateFailures = 0
+        needsAutoLocate = true
         lastAutoLocateAt = 0L
         publishState { it.copy(status = LocalAssistantStatus.AUTO_LOCATING) }
     }
 
-
     private fun enterManualCalibration() {
         if (!running || appForeground) return
-        autoCalibrateAttempts = 0
+        manualCalibrationRequested = false
+        needsAutoLocate = false
         calibrating = true
         resetRefinement()
         resetRecognition()
@@ -325,6 +340,7 @@ internal class LocalAssistantService : Service() {
         if (!calibrating) return
         AssistantPreferences.saveCalibration(this, checkNotNull(calibration), complete = true)
         calibrated = true
+        calibratedThisSession = true
         calibrating = false
         overlayView.setCalibrating(false)
         overlayParams.flags = overlayParams.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
@@ -346,13 +362,34 @@ internal class LocalAssistantService : Service() {
         }
         val now = SystemClock.elapsedRealtime()
         if (needsAutoLocate) {
-            if (now - lastAutoLocateAt < AUTO_LOCATE_INTERVAL_MS) {
+            val interval = if (autoLocateFailures >= AUTO_LOCATE_SLOW_AFTER) {
+                AUTO_LOCATE_SLOW_INTERVAL_MS
+            } else {
+                AUTO_LOCATE_INTERVAL_MS
+            }
+            if (now - lastAutoLocateAt < interval) {
                 drain(reader)
                 return
             }
             lastAutoLocateAt = now
             captureInFlight = true
-            captureFrame(reader, useProtection = false, restoreOverlay = false, autoLocate = true)
+            if (autoLocateFailures < AUTO_LOCATE_HIDE_ATTEMPTS) {
+                // The opaque panel hides part of the board; hide it for the locating frame.
+                mainHandler.post {
+                    if (::controlView.isInitialized) controlView.visibility = View.INVISIBLE
+                    captureHandler.postDelayed({
+                        captureFrame(
+                            reader, protectCandidates = false, protectPanel = false,
+                            restoreOverlay = true, autoLocate = true,
+                        )
+                    }, OVERLAY_HIDE_MS)
+                }
+            } else {
+                captureFrame(
+                    reader, protectCandidates = false, protectPanel = false,
+                    restoreOverlay = false, autoLocate = true,
+                )
+            }
             return
         }
         if (calibrating) {
@@ -360,7 +397,10 @@ internal class LocalAssistantService : Service() {
             return
         }
         val candidatesShown = displayedCandidates.isNotEmpty()
-        val cleanDue = candidatesShown && now - lastCleanCaptureAt >= CLEAN_CAPTURE_INTERVAL_MS
+        // Even without candidates the panel can cover crossings, so take a clean authoritative
+        // frame whenever our own window overlaps the board.
+        val cleanDue = now - lastCleanCaptureAt >= CLEAN_CAPTURE_INTERVAL_MS &&
+            (candidatesShown || panelOverlapsBoard(effectiveCalibration()))
         if (!cleanDue && now - lastCaptureAt < CAPTURE_INTERVAL_MS) {
             drain(reader)
             return
@@ -368,24 +408,30 @@ internal class LocalAssistantService : Service() {
         lastCaptureAt = now
         captureInFlight = true
         if (cleanDue) {
-            // Our own markers and the panel cover intersections. Hide both so one frame is
-            // authoritative; without this the panel's cards are read as stones.
+            // Crossings under the panel cannot be read while it is visible. Hide it for one frame;
+            // candidate markers stay on screen and keep their previous value instead.
             lastCleanCaptureAt = now
             mainHandler.post {
-                if (::overlayView.isInitialized) overlayView.visibility = View.INVISIBLE
                 if (::controlView.isInitialized) controlView.visibility = View.INVISIBLE
                 captureHandler.postDelayed({
-                    captureFrame(reader, useProtection = false, restoreOverlay = true)
+                    captureFrame(
+                        reader, protectCandidates = candidatesShown, protectPanel = false,
+                        restoreOverlay = true,
+                    )
                 }, OVERLAY_HIDE_MS)
             }
         } else {
-            captureFrame(reader, useProtection = candidatesShown, restoreOverlay = false)
+            captureFrame(
+                reader, protectCandidates = candidatesShown, protectPanel = true,
+                restoreOverlay = false,
+            )
         }
     }
 
     private fun captureFrame(
         reader: ImageReader,
-        useProtection: Boolean,
+        protectCandidates: Boolean,
+        protectPanel: Boolean,
         restoreOverlay: Boolean,
         autoLocate: Boolean = false,
     ) {
@@ -429,7 +475,7 @@ internal class LocalAssistantService : Service() {
             val recognized = BoardRecognizer.recognize(bitmap, refined, quarterTurns)
             mainHandler.post {
                 if (generation == recognitionGeneration && running && !appForeground && !calibrating && calibrated) {
-                    processBoard(recognized, useProtection)
+                    processBoard(recognized, protectCandidates, protectPanel)
                 }
             }
         } catch (error: Exception) {
@@ -458,10 +504,12 @@ internal class LocalAssistantService : Service() {
             autoLocateFailures = 0
             lowSupportStreak = 0
             calibrated = true
+            calibratedThisSession = true
             needsAutoLocate = false
             manualCalibrationRequested = false
             AssistantPreferences.saveCalibration(this, located, complete = true)
             resetRecognition()
+            updatePanelBounds()
             publishState {
                 it.copy(status = LocalAssistantStatus.RECOGNIZING, boardSize = located.boardSize,
                     visits = 0, error = null)
@@ -472,6 +520,14 @@ internal class LocalAssistantService : Service() {
         if (manualCalibrationRequested && autoLocateFailures >= AUTO_CALIBRATE_ATTEMPTS) {
             manualCalibrationRequested = false
             enterManualCalibration()
+            return
+        }
+        if (calibratedThisSession && autoLocateFailures >= AUTO_LOCATE_GIVE_UP) {
+            // Extremely low-contrast lines can never be auto-detected. Keep the frame that was
+            // verified earlier this session instead of leaving the assistant permanently blind.
+            needsAutoLocate = false
+            lowSupportStreak = 0
+            publishState { it.copy(status = LocalAssistantStatus.RECOGNIZING) }
             return
         }
         // Keep retrying while the board is hidden by a dialog, animation, or transition.
@@ -505,8 +561,17 @@ internal class LocalAssistantService : Service() {
         refineAttemptsLeft = REFINE_ATTEMPTS
     }
 
-    private fun processBoard(board: RecognizedBoard) {
+    private fun processBoard(
+        recognized: RecognizedBoard,
+        protectCandidates: Boolean,
+        protectPanel: Boolean,
+    ) {
+        updatePanelBounds()
         val previous = pendingBoard
+        val protected = HashSet<Int>()
+        if (protectCandidates) protected.addAll(displayedCandidates)
+        if (protectPanel) protected.addAll(occludedMoves(effectiveCalibration()))
+        val board = if (protected.isEmpty()) recognized else recognized.keepProtected(previous, protected)
         if (board.isEmptyBoard() && previous?.isEmptyBoard() == false) {
             // A single empty frame is usually a black capture frame or a transition, not a cleared board.
             emptyFrameStreak++
@@ -550,6 +615,53 @@ internal class LocalAssistantService : Service() {
             currentPosition = position
             updateAnalysisTarget()
         }
+    }
+
+    /** Screen bounds of the opaque control panel, refreshed from its real window position. */
+    private fun updatePanelBounds() {
+        if (!::controlView.isInitialized || !controlView.isLaidOut || controlView.width <= 0 ||
+            controlView.height <= 0
+        ) {
+            panelBounds = null
+            return
+        }
+        val location = IntArray(2)
+        controlView.getLocationOnScreen(location)
+        panelBounds = RectF(
+            location[0].toFloat(),
+            location[1].toFloat(),
+            (location[0] + controlView.width).toFloat(),
+            (location[1] + controlView.height).toFloat(),
+        )
+    }
+
+    /** Crossings hidden by the panel (or by a candidate marker) must not be re-read from the frame. */
+    private fun occludedMoves(calibration: BoardCalibration): Set<Int> {
+        val bounds = panelBounds ?: return emptySet()
+        val intervals = calibration.boardSize - 1
+        val spacing = min(
+            (calibration.right - calibration.left) * displayWidth / intervals,
+            (calibration.bottom - calibration.top) * displayHeight / intervals,
+        )
+        val expanded = RectF(bounds)
+        expanded.inset(-spacing * 0.5f, -spacing * 0.5f)
+        val moves = HashSet<Int>()
+        for (move in 0 until calibration.boardSize * calibration.boardSize) {
+            val point = calibration.point(move, displayWidth, displayHeight, quarterTurns)
+            if (expanded.contains(point.x, point.y)) moves.add(move)
+        }
+        return moves
+    }
+
+    private fun panelOverlapsBoard(calibration: BoardCalibration): Boolean {
+        val bounds = panelBounds ?: return false
+        val board = RectF(
+            calibration.left * displayWidth,
+            calibration.top * displayHeight,
+            calibration.right * displayWidth,
+            calibration.bottom * displayHeight,
+        )
+        return RectF.intersects(bounds, board)
     }
 
     private fun bitmap(image: Image): Bitmap {
@@ -622,6 +734,7 @@ internal class LocalAssistantService : Service() {
         emptyFrameStreak = 0
         pendingBoard = null
         lastCaptureAt = 0L
+        lastCleanCaptureAt = 0L
         currentPosition = null
         currentAnalysis = null
         displayedCandidates = emptySet()
@@ -670,11 +783,12 @@ internal class LocalAssistantService : Service() {
             calibration = AssistantPreferences.loadCalibration(this, displayWidth, displayHeight)
             resetRefinement()
             resetRecognition()
-            if (!calibrated) {
-                autoCalibrateAttempts = AUTO_CALIBRATE_ATTEMPTS
-                lastAutoLocateAt = 0L
-                publishState { it.copy(status = LocalAssistantStatus.AUTO_LOCATING) }
-            } else publishState { it.copy(status = LocalAssistantStatus.RECOGNIZING) }
+            // The user switched games/apps; the previous rectangle belongs to the old board.
+            // Verify the grid again before trusting any stones.
+            needsAutoLocate = true
+            autoLocateFailures = 0
+            lastAutoLocateAt = 0L
+            publishState { it.copy(status = LocalAssistantStatus.AUTO_LOCATING) }
         }
     }
 
@@ -734,8 +848,16 @@ internal class LocalAssistantService : Service() {
         private const val NOTIFICATION_ID = 42
         private const val CAPTURE_INTERVAL_MS = 350L
         private const val CLEAN_CAPTURE_INTERVAL_MS = 1500L
-        private const val OVERLAY_HIDE_MS = 60L
+        private const val OVERLAY_HIDE_MS = 100L
         private const val AUTO_LOCATE_INTERVAL_MS = 900L
+        private const val AUTO_LOCATE_SLOW_AFTER = 4
+        private const val AUTO_LOCATE_SLOW_INTERVAL_MS = 2500L
+        private const val AUTO_LOCATE_HIDE_ATTEMPTS = 4
+        private const val AUTO_LOCATE_GIVE_UP = 8
+        // A correctly aligned grid scores far higher; a rectangle that no longer matches the
+        // board drops to nearly zero because its samples sit between grid lines.
+        private const val MIN_GRID_SUPPORT = 0.06f
+        private const val SUPPORT_FAILURES = 3
         private const val AUTO_CALIBRATE_ATTEMPTS = 3
         private const val REFINE_ATTEMPTS = 3
         private const val EXTRA_RESULT_CODE = "result_code"

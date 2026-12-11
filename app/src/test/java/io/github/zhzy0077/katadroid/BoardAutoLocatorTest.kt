@@ -60,6 +60,20 @@ class BoardAutoLocatorTest {
     }
 
     @Test
+    fun locateBestFindsTheBoardsOwnSizeInsteadOfTheSelectedOne() {
+        val width = 900
+        val height = 1600
+        val left = 80
+        val top = 400
+        val spacing = 720f / 12f
+        val located = BoardAutoLocator.locateBest(
+            width, height, screen(width, height, left, top, spacing, boardSize = 13), preferred = 19,
+        )
+        assertTrue(located != null)
+        assertEquals(13, located!!.boardSize)
+    }
+
+    @Test
     fun plainInterfaceWithoutABoardIsRejected() {
         val width = 900
         val height = 1600
