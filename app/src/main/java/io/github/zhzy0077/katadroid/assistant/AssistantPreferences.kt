@@ -13,6 +13,11 @@ internal object AssistantPreferences {
     private const val NEXT_PLAYER = "next_player"
     private const val QUARTER_TURNS = "quarter_turns"
     private const val BOARD_SIZE = "board_size"
+    private const val SCAN_INTERVAL_MS = "scan_interval_ms"
+
+    const val DEFAULT_SCAN_INTERVAL_MS = 350
+    const val MIN_SCAN_INTERVAL_MS = 150
+    const val MAX_SCAN_INTERVAL_MS = 2000
 
     private fun preferences(context: Context) = context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
 
@@ -58,6 +63,16 @@ internal object AssistantPreferences {
         preferences(context).edit {
             putInt(BOARD_SIZE, size)
             if (size != boardSize(context)) putBoolean(CALIBRATED, false)
+        }
+    }
+
+    fun scanIntervalMs(context: Context): Int =
+        preferences(context).getInt(SCAN_INTERVAL_MS, DEFAULT_SCAN_INTERVAL_MS)
+            .coerceIn(MIN_SCAN_INTERVAL_MS, MAX_SCAN_INTERVAL_MS)
+
+    fun setScanIntervalMs(context: Context, value: Int) {
+        preferences(context).edit {
+            putInt(SCAN_INTERVAL_MS, value.coerceIn(MIN_SCAN_INTERVAL_MS, MAX_SCAN_INTERVAL_MS))
         }
     }
 }
