@@ -58,6 +58,7 @@ import kotlinx.coroutines.launch
 
 internal enum class LocalAssistantStatus(@param:StringRes val labelRes: Int) {
     STOPPED(R.string.assistant_status_stopped),
+    AUTO_LOCATING(R.string.assistant_status_auto_locating),
     WAITING_CALIBRATION(R.string.assistant_status_calibrating),
     RECOGNIZING(R.string.assistant_status_recognizing),
     REVIEW_BOARD(R.string.assistant_status_review),
@@ -183,7 +184,10 @@ internal class LocalAssistantService : Service() {
                 "KataDroid local assistant", displayWidth, displayHeight, resources.displayMetrics.densityDpi,
                 DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, reader.surface, null, captureHandler,
             )
-            publishState { it.copy(running = true, status = if (calibrated) LocalAssistantStatus.RECOGNIZING else LocalAssistantStatus.WAITING_CALIBRATION) }
+            publishState {
+                it.copy(running = true,
+                    status = if (calibrated) LocalAssistantStatus.RECOGNIZING else LocalAssistantStatus.AUTO_LOCATING)
+            }
         } catch (error: Exception) {
             Log.e("KataDroidAssistant", "Unable to start local assistant", error)
             fail(error.message ?: getString(R.string.assistant_start_failed))
@@ -286,6 +290,16 @@ internal class LocalAssistantService : Service() {
 
     private fun startCalibration() {
         if (!running || appForeground) return
+        // Try automatic grid detection first; manual handles remain the fallback.
+        autoCalibrateAttempts = AUTO_CALIBRATE_ATTEMPTS
+        lastAutoLocateAt = 0L
+        publishState { it.copy(status = LocalAssistantStatus.AUTO_LOCATING) }
+    }
+
+
+    private fun enterManualCalibration() {
+        if (!running || appForeground) return
+        autoCalibrateAttempts = 0
         calibrating = true
         resetRefinement()
         resetRecognition()
@@ -311,7 +325,7 @@ internal class LocalAssistantService : Service() {
     }
 
     private fun onFrameAvailable(reader: ImageReader) {
-        if (!running || appForeground || calibrating || !calibrated) {
+        if (!running || appForeground) {
             drain(reader)
             return
         }
@@ -320,6 +334,20 @@ internal class LocalAssistantService : Service() {
             return
         }
         val now = SystemClock.elapsedRealtime()
+        if (!calibrated || autoCalibrateAttempts > 0) {
+            if (now - lastAutoLocateAt < AUTO_LOCATE_INTERVAL_MS) {
+                drain(reader)
+                return
+            }
+            lastAutoLocateAt = now
+            captureInFlight = true
+            captureFrame(reader, useProtection = false, restoreOverlay = false, autoLocate = true)
+            return
+        }
+        if (calibrating) {
+            drain(reader)
+            return
+        }
         val candidatesShown = displayedCandidates.isNotEmpty()
         val cleanDue = candidatesShown && now - lastCleanCaptureAt >= CLEAN_CAPTURE_INTERVAL_MS
         if (!cleanDue && now - lastCaptureAt < CAPTURE_INTERVAL_MS) {
@@ -342,13 +370,26 @@ internal class LocalAssistantService : Service() {
         }
     }
 
-    private fun captureFrame(reader: ImageReader, useProtection: Boolean, restoreOverlay: Boolean) {
+    private fun captureFrame(
+        reader: ImageReader,
+        useProtection: Boolean,
+        restoreOverlay: Boolean,
+        autoLocate: Boolean = false,
+    ) {
         val generation = recognitionGeneration
         var bitmap: Bitmap? = null
         var image: Image? = null
         try {
             image = reader.acquireLatestImage() ?: return
             bitmap = bitmap(image)
+            if (autoLocate) {
+                val located = BoardAutoLocator.locate(bitmap)
+                mainHandler.post {
+                    if (generation != recognitionGeneration || !running || appForeground) return@post
+                    applyAutoCalibration(located)
+                }
+                return
+            }
             val refined = refineGridOnce(bitmap)
             val recognized = BoardRecognizer.recognize(bitmap, refined, quarterTurns)
                 .keepProtected(
@@ -372,6 +413,29 @@ internal class LocalAssistantService : Service() {
             image?.close()
             if (restoreOverlay) mainHandler.post { updateOverlayVisibility() }
             captureInFlight = false
+        }
+    }
+
+    private fun applyAutoCalibration(located: BoardCalibration?) {
+        if (located != null) {
+            calibration = located
+            refinedCalibration = located
+            refineAttemptsLeft = 0
+            autoCalibrateAttempts = 0
+            calibrated = true
+            AssistantPreferences.saveCalibration(this, located, complete = true)
+            resetRecognition()
+            publishState { it.copy(status = LocalAssistantStatus.RECOGNIZING, visits = 0, error = null) }
+            return
+        }
+        if (!calibrated) {
+            publishState { it.copy(status = LocalAssistantStatus.AUTO_LOCATING) }
+            return
+        }
+        if (autoCalibrateAttempts > 0) {
+            autoCalibrateAttempts--
+            if (autoCalibrateAttempts <= 0) enterManualCalibration()
+            else publishState { it.copy(status = LocalAssistantStatus.AUTO_LOCATING) }
         }
     }
 
@@ -494,7 +558,8 @@ internal class LocalAssistantService : Service() {
         previewView.update(pendingBoard, result, quarterTurns)
         when {
             appForeground -> publishState { it.copy(status = LocalAssistantStatus.PAUSED) }
-            calibrating || !calibrated -> publishState { it.copy(status = LocalAssistantStatus.WAITING_CALIBRATION) }
+            calibrating -> publishState { it.copy(status = LocalAssistantStatus.WAITING_CALIBRATION) }
+            !calibrated -> publishState { it.copy(status = LocalAssistantStatus.AUTO_LOCATING) }
             state.phase == EnginePhase.ERROR -> publishState {
                 it.copy(status = LocalAssistantStatus.ERROR, error = state.error)
             }
@@ -566,8 +631,11 @@ internal class LocalAssistantService : Service() {
         } else {
             quarterTurns = AssistantPreferences.quarterTurns(this)
             resetRecognition()
-            if (!calibrated) startCalibration()
-            else publishState { it.copy(status = LocalAssistantStatus.RECOGNIZING) }
+            if (!calibrated) {
+                autoCalibrateAttempts = AUTO_CALIBRATE_ATTEMPTS
+                lastAutoLocateAt = 0L
+                publishState { it.copy(status = LocalAssistantStatus.AUTO_LOCATING) }
+            } else publishState { it.copy(status = LocalAssistantStatus.RECOGNIZING) }
         }
     }
 
@@ -628,6 +696,8 @@ internal class LocalAssistantService : Service() {
         private const val CAPTURE_INTERVAL_MS = 350L
         private const val CLEAN_CAPTURE_INTERVAL_MS = 1500L
         private const val OVERLAY_HIDE_MS = 60L
+        private const val AUTO_LOCATE_INTERVAL_MS = 900L
+        private const val AUTO_CALIBRATE_ATTEMPTS = 3
         private const val REFINE_ATTEMPTS = 3
         private const val EXTRA_RESULT_CODE = "result_code"
         private const val EXTRA_RESULT_DATA = "result_data"
