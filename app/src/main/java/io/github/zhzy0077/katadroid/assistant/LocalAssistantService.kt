@@ -111,6 +111,8 @@ internal class LocalAssistantService : Service() {
     @Volatile private var quarterTurns = 0
     private var lastCaptureAt = 0L
     private var lastCleanCaptureAt = 0L
+    private var lastAutoLocateAt = 0L
+    @Volatile private var autoCalibrateAttempts = 0
     @Volatile private var captureInFlight = false
     private var emptyFrameStreak = 0
     @Volatile private var recognitionGeneration = 0L
