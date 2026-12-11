@@ -65,9 +65,9 @@ class BoardAutoLocatorTest {
         val height = 1600
         val background = rgb(246, 246, 244)
         val bar = rgb(214, 214, 210)
-        val result = BoardAutoLocator.locate(width, height) { _, y ->
+        val result = BoardAutoLocator.locate(width, height, pixel = { _, y ->
             if (y in 80..110 || y in 1500..1540 || y % 190 == 0) bar else background
-        }
+        })
         assertNull(result)
     }
 
@@ -77,10 +77,10 @@ class BoardAutoLocatorTest {
         val height = 1600
         val background = rgb(246, 246, 244)
         val text = rgb(60, 60, 60)
-        val result = BoardAutoLocator.locate(width, height) { x, y ->
+        val result = BoardAutoLocator.locate(width, height, pixel = { x, y ->
             // Repeated short text lines cannot provide 19 long vertical lines.
             if (x % 60 < 2 && y % 40 < 12) text else background
-        }
+        })
         assertNull(result)
     }
 
