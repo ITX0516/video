@@ -71,10 +71,12 @@ object BoardAutoLocator {
         while (across < size) {
             var count = 0
             var along = LINE_OFFSET + ALONG_STEP
+            val lower = (across - LINE_OFFSET).coerceAtLeast(0)
+            val upper = (across + LINE_OFFSET).coerceAtMost(size - 1)
             while (along < span - LINE_OFFSET && count < capacity) {
                 val center = luminanceAt(pixel, across, along, vertical)
-                val before = luminanceAt(pixel, across, along - LINE_OFFSET, vertical)
-                val after = luminanceAt(pixel, across, along + LINE_OFFSET, vertical)
+                val before = luminanceAt(pixel, lower, along, vertical)
+                val after = luminanceAt(pixel, upper, along, vertical)
                 samples[count++] = max(0f, (before + after) * 0.5f - center)
                 along += ALONG_STEP
             }
@@ -91,10 +93,9 @@ object BoardAutoLocator {
     private fun fit(values: FloatArray, shortSide: Float): Fit? {
         if (values.isEmpty()) return null
         val size = values.size
-        val threshold = 0.45f
         val peaks = ArrayList<Int>()
         for (index in 1 until size - 1) {
-            if (values[index] >= threshold && values[index] >= values[index - 1] &&
+            if (values[index] >= 0.45f && values[index] >= values[index - 1] &&
                 values[index] >= values[index + 1]) {
                 peaks.add(index)
             }
@@ -115,23 +116,22 @@ object BoardAutoLocator {
         differences.sort()
         val spacing = differences[differences.size / 2]
 
-        var bestSpacing = spacing
-        var bestOrigin = phase(values, lines, spacing)
-        var bestScore = score(values, bestOrigin, bestSpacing)
-        // Small refinements keep the fit inside real line pixels.
-        for (step in -2..2) {
-            val candidateSpacing = spacing * (1f + step * 0.01f)
-            val candidateOrigin = phase(values, lines, candidateSpacing)
-            val candidateScore = score(values, candidateOrigin, candidateSpacing)
-            if (candidateScore > bestScore) {
-                bestScore = candidateScore
-                bestSpacing = candidateSpacing
-                bestOrigin = candidateOrigin
+        // The phase alone does not say which line is the first one; try every multiple that fits.
+        var bestOrigin = -1f
+        var bestScore = 0f
+        var candidate = phaseOf(lines, spacing)
+        while (candidate + 18f * spacing <= size) {
+            val score = score(values, candidate, spacing)
+            if (score > bestScore) {
+                bestScore = score
+                bestOrigin = candidate
             }
+            candidate += spacing
         }
-        if (bestScore < MIN_SCORE_FRACTION) return null
-        if (bestOrigin < 0f || bestOrigin + 18f * bestSpacing > size) return null
-        return Fit(bestOrigin, bestSpacing)
+        if (bestOrigin < 0f || bestScore < MIN_SCORE_FRACTION) return null
+        val fitted = refineByLeastSquares(lines, bestOrigin, spacing) ?: return null
+        if (fitted.origin < 0f || fitted.origin + 18f * fitted.spacing > size) return null
+        return fitted
     }
 
     private fun mergePeaks(values: FloatArray, peaks: List<Int>, gap: Float): List<Int> {
@@ -151,32 +151,48 @@ object BoardAutoLocator {
         return merged
     }
 
-    /** Chooses the grid phase that best explains the detected peaks. */
-    private fun phase(values: FloatArray, peaks: List<Int>, spacing: Float): Float {
-        val scores = HashMap<Int, Float>()
-        for (peak in peaks) {
-            var remainder = peak - spacing * (peak / spacing).roundToInt()
+    private fun phaseOf(lines: List<Int>, spacing: Float): Float {
+        val votes = HashMap<Int, Int>()
+        for (line in lines) {
+            var remainder = line - spacing * (line / spacing).roundToInt()
             if (remainder < -spacing / 2f) remainder += spacing
             if (remainder >= spacing / 2f) remainder -= spacing
             val key = (remainder * 2f).roundToInt()
-            scores[key] = (scores[key] ?: 0f) + values[peak]
+            votes[key] = (votes[key] ?: 0) + 1
         }
-        val base = (scores.maxByOrNull { it.value }?.key ?: 0) / 2f
-        var origin = base
-        while (origin < 0f) origin += spacing
-        while (origin >= spacing) origin -= spacing
-        var bestOrigin = origin
-        var bestScore = score(values, origin, spacing)
-        for (delta in -3..3) {
-            val candidate = origin + delta * 0.5f
-            if (candidate < 0f || candidate + 18f * spacing > values.size) continue
-            val candidateScore = score(values, candidate, spacing)
-            if (candidateScore > bestScore) {
-                bestScore = candidateScore
-                bestOrigin = candidate
+        var base = (votes.maxByOrNull { it.value }?.key ?: 0) / 2f
+        while (base < 0f) base += spacing
+        while (base >= spacing) base -= spacing
+        return base
+    }
+
+    private fun refineByLeastSquares(lines: List<Int>, origin: Float, spacing: Float): Fit? {
+        var intercept = origin
+        var slope = spacing
+        repeat(2) {
+            var count = 0
+            var sumK = 0.0
+            var sumP = 0.0
+            var sumKK = 0.0
+            var sumKP = 0.0
+            for (line in lines) {
+                val index = ((line - intercept) / slope).roundToInt()
+                if (index < 0 || index > 18) continue
+                if (abs(line - (intercept + index * slope)) > slope * 0.35f) continue
+                count++
+                sumK += index
+                sumP += line
+                sumKK += index.toDouble() * index
+                sumKP += index.toDouble() * line
             }
+            if (count < 8) return null
+            val denominator = count * sumKK - sumK * sumK
+            if (denominator == 0.0) return null
+            slope = ((count * sumKP - sumK * sumP) / denominator).toFloat()
+            if (slope <= 0f) return null
+            intercept = ((sumP - slope.toDouble() * sumK) / count).toFloat()
         }
-        return bestOrigin
+        return Fit(intercept, slope)
     }
 
     private fun score(values: FloatArray, origin: Float, spacing: Float): Float {
