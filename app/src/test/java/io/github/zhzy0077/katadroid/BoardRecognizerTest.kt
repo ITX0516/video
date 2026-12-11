@@ -128,6 +128,19 @@ class BoardRecognizerTest {
     }
 
     @Test
+    fun protectedCandidateIntersectionsKeepTheirPreviousValue() {
+        val move = 4 + 4 * 19
+        val previous = MutableList(361) { 0 }.apply { this[move] = 1 }
+        val corrected = MutableList(361) { 0 }.apply { this[0] = 2 }
+        val recognized = RecognizedBoard(corrected)
+        val protected = recognized.keepProtected(RecognizedBoard(previous), setOf(move))
+        assertEquals(1, protected.colors[move])
+        assertEquals(2, protected.colors[0])
+        assertTrue(recognized.keepProtected(RecognizedBoard(previous), emptySet()) === recognized)
+        assertTrue(recognized.keepProtected(null, setOf(move)) === recognized)
+    }
+
+    @Test
     fun occupiedPatchWithUncertainColorBecomesUnknownInsteadOfEmpty() {
         val size = 400
         val calibration = BoardCalibration(0.05f, 0.05f, 0.95f, 0.95f)

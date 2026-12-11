@@ -104,8 +104,14 @@ internal class LocalAssistantService : Service() {
     @Volatile private var calibrating = false
     @Volatile private var calibrated = false
     @Volatile private var calibration: BoardCalibration? = null
+    @Volatile private var refinedCalibration: BoardCalibration? = null
+    @Volatile private var refineAttemptsLeft = 0
+    @Volatile private var displayedCandidates: Set<Int> = emptySet()
     @Volatile private var quarterTurns = 0
     private var lastCaptureAt = 0L
+    private var lastCleanCaptureAt = 0L
+    @Volatile private var captureInFlight = false
+    private var emptyFrameStreak = 0
     @Volatile private var recognitionGeneration = 0L
     @Volatile private var pendingBoard: RecognizedBoard? = null
     @Volatile private var currentPosition: AnalysisPosition? = null
@@ -161,6 +167,7 @@ internal class LocalAssistantService : Service() {
             calibrated = AssistantPreferences.calibrated(this)
             quarterTurns = AssistantPreferences.quarterTurns(this)
             calibration = AssistantPreferences.loadCalibration(this, displayWidth, displayHeight)
+            resetRefinement()
             createOverlays()
             val manager = getSystemService(MediaProjectionManager::class.java)
             projection = manager.getMediaProjection(resultCode, resultData)
@@ -185,12 +192,12 @@ internal class LocalAssistantService : Service() {
 
     private fun createOverlays() {
         overlayView = AssistantOverlayView(this)
-        // Do not capture our own markers and mini-board as input to the next recognition frame.
+        // No FLAG_SECURE here: a protected full-screen window becomes an opaque black rectangle in
+        // MediaProjection frames, which hides the board from recognition entirely.
         overlayParams = WindowManager.LayoutParams(
             displayWidth, displayHeight, WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
-                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
-                WindowManager.LayoutParams.FLAG_SECURE,
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
             PixelFormat.TRANSLUCENT,
         ).apply {
             gravity = Gravity.TOP or Gravity.START
@@ -198,6 +205,7 @@ internal class LocalAssistantService : Service() {
         }
         overlayView.onCalibrationChanged = { value ->
             calibration = value
+            resetRefinement()
             AssistantPreferences.saveCalibration(this, value, complete = false)
         }
         windowManager.addView(overlayView, overlayParams)
@@ -238,17 +246,16 @@ internal class LocalAssistantService : Service() {
         controlParams = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
-                WindowManager.LayoutParams.FLAG_SECURE,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.TRANSLUCENT,
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = dp(12)
-            y = dp(72)
+            x = dp(8)
+            y = dp(8)
         }
         installPanelDragging()
         windowManager.addView(controlView, controlParams)
-        overlayView.update(calibration!!, quarterTurns, null, null, true)
+        overlayView.update(effectiveCalibration(), quarterTurns, null, null, true)
         updateOverlayVisibility()
     }
 
@@ -280,7 +287,7 @@ internal class LocalAssistantService : Service() {
     private fun startCalibration() {
         if (!running || appForeground) return
         calibrating = true
-        calibration = AssistantPreferences.loadCalibration(this, displayWidth, displayHeight)
+        resetRefinement()
         resetRecognition()
         overlayView.setCalibrating(true)
         overlayParams.flags = overlayParams.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
@@ -298,37 +305,60 @@ internal class LocalAssistantService : Service() {
         overlayParams.flags = overlayParams.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
         windowManager.updateViewLayout(overlayView, overlayParams)
         calibrateButton.setText(R.string.assistant_calibrate)
+        resetRefinement()
         resetRecognition()
         publishState { it.copy(status = LocalAssistantStatus.RECOGNIZING) }
     }
 
     private fun onFrameAvailable(reader: ImageReader) {
         if (!running || appForeground || calibrating || !calibrated) {
-            reader.acquireLatestImage()?.close()
+            drain(reader)
+            return
+        }
+        if (captureInFlight) {
+            drain(reader)
             return
         }
         val now = SystemClock.elapsedRealtime()
-        if (now - lastCaptureAt < CAPTURE_INTERVAL_MS) {
-            reader.acquireLatestImage()?.close()
+        val candidatesShown = displayedCandidates.isNotEmpty()
+        val cleanDue = candidatesShown && now - lastCleanCaptureAt >= CLEAN_CAPTURE_INTERVAL_MS
+        if (!cleanDue && now - lastCaptureAt < CAPTURE_INTERVAL_MS) {
+            drain(reader)
             return
         }
         lastCaptureAt = now
-        val generation = recognitionGeneration
-        val image = reader.acquireLatestImage() ?: return
-        var bitmap: Bitmap? = null
-        try {
-            bitmap = bitmap(image)
-            val previousCalibration = checkNotNull(calibration)
-            val effectiveCalibration = BoardGridLocator.locate(
-                bitmap.width, bitmap.height, previousCalibration,
-            ) { x, y -> bitmap.getPixel(x, y) } ?: previousCalibration
-            val recognized = BoardRecognizer.recognize(bitmap, effectiveCalibration, quarterTurns)
+        captureInFlight = true
+        if (cleanDue) {
+            // Our own markers cover intersections. Briefly hide them so one authoritative frame is clean.
+            lastCleanCaptureAt = now
             mainHandler.post {
-                if (generation != recognitionGeneration || !running || appForeground || calibrating || !calibrated) {
-                    return@post
+                if (::overlayView.isInitialized) overlayView.visibility = View.INVISIBLE
+                captureHandler.postDelayed({
+                    captureFrame(reader, useProtection = false, restoreOverlay = true)
+                }, OVERLAY_HIDE_MS)
+            }
+        } else {
+            captureFrame(reader, useProtection = candidatesShown, restoreOverlay = false)
+        }
+    }
+
+    private fun captureFrame(reader: ImageReader, useProtection: Boolean, restoreOverlay: Boolean) {
+        val generation = recognitionGeneration
+        var bitmap: Bitmap? = null
+        var image: Image? = null
+        try {
+            image = reader.acquireLatestImage() ?: return
+            bitmap = bitmap(image)
+            val refined = refineGridOnce(bitmap)
+            val recognized = BoardRecognizer.recognize(bitmap, refined, quarterTurns)
+                .keepProtected(
+                    if (useProtection) pendingBoard else null,
+                    if (useProtection) displayedCandidates else emptySet(),
+                )
+            mainHandler.post {
+                if (generation == recognitionGeneration && running && !appForeground && !calibrating && calibrated) {
+                    processBoard(recognized)
                 }
-                calibration = effectiveCalibration
-                processBoard(recognized)
             }
         } catch (error: Exception) {
             Log.e("KataDroidAssistant", "Unable to recognize the current board", error)
@@ -339,16 +369,58 @@ internal class LocalAssistantService : Service() {
             }
         } finally {
             bitmap?.recycle()
-            image.close()
+            image?.close()
+            if (restoreOverlay) mainHandler.post { updateOverlayVisibility() }
+            captureInFlight = false
         }
+    }
+
+    private fun drain(reader: ImageReader) {
+        reader.acquireLatestImage()?.close()
+    }
+
+    /**
+     * Refines the manual frame once per calibration. The result is cached and never written back to
+     * the saved calibration, so recognition cannot drift and manual handles always win.
+     */
+    private fun refineGridOnce(bitmap: Bitmap): BoardCalibration {
+        val manual = checkNotNull(calibration)
+        refinedCalibration?.let { return it }
+        if (refineAttemptsLeft <= 0) return manual
+        refineAttemptsLeft--
+        val located = BoardGridLocator.locate(bitmap.width, bitmap.height, manual) { x, y ->
+            bitmap.getPixel(x, y)
+        }
+        if (located != null) refinedCalibration = located
+        return refinedCalibration ?: manual
+    }
+
+    private fun effectiveCalibration(): BoardCalibration = refinedCalibration ?: checkNotNull(calibration)
+
+    private fun resetRefinement() {
+        refinedCalibration = null
+        refineAttemptsLeft = REFINE_ATTEMPTS
     }
 
     private fun processBoard(board: RecognizedBoard) {
         val previous = pendingBoard
+        if (board.isEmptyBoard() && previous?.isEmptyBoard() == false) {
+            // A single empty frame is usually a black capture frame or a transition, not a cleared board.
+            emptyFrameStreak++
+            if (emptyFrameStreak < 2) return
+        } else {
+            emptyFrameStreak = 0
+        }
         val unchanged = previous?.colors == board.colors
         pendingBoard = board
         val result = currentAnalysis?.takeIf { unchanged && it.position == currentPosition }
-        overlayView.update(checkNotNull(calibration), quarterTurns, board, result,
+        val safeResult = result?.let { board.filterUnsafeCandidates(it) }
+        displayedCandidates = if (AppPreferences.load(this).candidates && safeResult != null) {
+            safeResult.candidates.map { it.move }.filter { it in 0..360 }.toSet()
+        } else {
+            emptySet()
+        }
+        overlayView.update(effectiveCalibration(), quarterTurns, board, result,
             AppPreferences.load(this).candidates)
         previewView.update(board, result, quarterTurns)
         if (!unchanged) {
@@ -410,7 +482,15 @@ internal class LocalAssistantService : Service() {
         }
         val showCandidates = AppPreferences.load(this).candidates
         currentAnalysis = result
-        overlayView.update(checkNotNull(calibration), quarterTurns, pendingBoard, result, showCandidates)
+        val safeResult = result?.let { analysis ->
+            pendingBoard?.filterUnsafeCandidates(analysis) ?: analysis
+        }
+        displayedCandidates = if (showCandidates && safeResult != null) {
+            safeResult.candidates.map { it.move }.filter { it in 0..360 }.toSet()
+        } else {
+            emptySet()
+        }
+        overlayView.update(effectiveCalibration(), quarterTurns, pendingBoard, result, showCandidates)
         previewView.update(pendingBoard, result, quarterTurns)
         when {
             appForeground -> publishState { it.copy(status = LocalAssistantStatus.PAUSED) }
@@ -438,12 +518,14 @@ internal class LocalAssistantService : Service() {
 
     private fun resetRecognition() {
         recognitionGeneration++
+        emptyFrameStreak = 0
         pendingBoard = null
         lastCaptureAt = 0L
         currentPosition = null
         currentAnalysis = null
+        displayedCandidates = emptySet()
         if (::overlayView.isInitialized) {
-            overlayView.update(checkNotNull(calibration), quarterTurns, null, null, true)
+            overlayView.update(effectiveCalibration(), quarterTurns, null, null, true)
             previewView.update(null, null)
         }
         updateAnalysisTarget()
@@ -544,6 +626,9 @@ internal class LocalAssistantService : Service() {
         private const val CHANNEL_ID = "local_assistant"
         private const val NOTIFICATION_ID = 42
         private const val CAPTURE_INTERVAL_MS = 350L
+        private const val CLEAN_CAPTURE_INTERVAL_MS = 1500L
+        private const val OVERLAY_HIDE_MS = 60L
+        private const val REFINE_ATTEMPTS = 3
         private const val EXTRA_RESULT_CODE = "result_code"
         private const val EXTRA_RESULT_DATA = "result_data"
         private const val ACTION_START = "io.github.zhzy0077.katadroid.assistant.START"

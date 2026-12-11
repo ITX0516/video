@@ -15,12 +15,14 @@ import kotlin.math.sin
 private const val BOARD_SIZE = 361
 private const val GRID_INTERVALS = 18
 private const val CENTER_RADIUS = 0.30f
-private const val RING_RADIUS = 0.64f
+private const val RING_RADIUS = 0.60f
 private const val CENTER_SAMPLES = 21
 private const val RING_SAMPLES = 24
 private const val MIN_OCCUPANCY_CONTRAST = 16f
-private const val MIN_COLOR_CONTRAST = 25f
-private const val MAX_WHITE_SATURATION = 0.34f
+private const val MAX_OCCUPANCY_THRESHOLD = 30f
+private const val BLACK_MAX_LUMINANCE = 100f
+private const val WHITE_MIN_LUMINANCE = 180f
+private const val MAX_WHITE_SATURATION = 0.30f
 
 enum class NextPlayerMode { AUTO, BLACK, WHITE }
 
@@ -35,7 +37,18 @@ data class RecognizedBoard(val colors: List<Int>) {
     val whiteCount: Int get() = colors.count { it == 2 }
     val unknownCount: Int get() = colors.count { it == 3 }
 
+    fun isEmptyBoard() = blackCount == 0 && whiteCount == 0 && unknownCount == 0
+
     fun isCertainlyEmpty(move: Int) = move in colors.indices && colors[move] == 0
+
+    /** Our own candidate markers cover these crossings, so their previous value is kept. */
+    fun keepProtected(previous: RecognizedBoard?, protectedMoves: Set<Int>): RecognizedBoard {
+        val base = previous ?: return this
+        if (protectedMoves.isEmpty()) return this
+        return copy(colors = colors.mapIndexed { index, color ->
+            if (index in protectedMoves) base.colors[index] else color
+        })
+    }
 
     fun filterUnsafeCandidates(analysis: PositionAnalysis): PositionAnalysis = analysis.copy(
         candidates = analysis.candidates.filter { it.move == 361 || isCertainlyEmpty(it.move) },
@@ -87,18 +100,17 @@ object BoardRecognizer {
         }
         // Empty crossings provide a robust estimate of local sampling noise. Stones remain outliers.
         val noise = median(FloatArray(BOARD_SIZE) { samples[it].contrast })
-        val occupancyThreshold = (noise * 2.5f + 8f).coerceIn(MIN_OCCUPANCY_CONTRAST, 32f)
-        val colorThreshold = max(MIN_COLOR_CONTRAST, occupancyThreshold + 5f)
+        val occupancyThreshold = (noise * 2f + 10f)
+            .coerceIn(MIN_OCCUPANCY_CONTRAST, MAX_OCCUPANCY_THRESHOLD)
         val colors = IntArray(BOARD_SIZE)
         for (move in 0 until BOARD_SIZE) {
             val value = samples[move]
             val darkContrast = value.ringLuminance - value.centerLuminance
             val lightContrast = -darkContrast
             colors[move] = when {
-                darkContrast >= colorThreshold &&
-                    value.centerLuminance <= min(125f, value.ringLuminance * 0.70f) -> 1
-                lightContrast >= colorThreshold &&
-                    value.centerLuminance >= max(145f, value.ringLuminance * 1.16f) &&
+                // Stones are dark or bright disks. Anything else with contrast is occupied but uncertain.
+                darkContrast >= occupancyThreshold && value.centerLuminance <= BLACK_MAX_LUMINANCE -> 1
+                lightContrast >= occupancyThreshold && value.centerLuminance >= WHITE_MIN_LUMINANCE &&
                     value.centerSaturation <= MAX_WHITE_SATURATION -> 2
                 value.contrast >= occupancyThreshold -> 3
                 else -> 0

@@ -11,6 +11,8 @@ object BoardGridLocator {
     private const val LINE_SAMPLES = 32
     private const val MIN_ACCEPTED_SCORE = 0.055f
     private const val MIN_IMPROVEMENT = 1.025f
+    // An already accurate manual frame barely gains; it must not be nudged by sampling noise.
+    private const val MIN_SCORE_GAIN = 0.02f
 
     fun locate(
         width: Int,
@@ -53,7 +55,8 @@ object BoardGridLocator {
             abs(best.top - initial.top) * height >= 0.75f ||
             abs(best.bottom - initial.bottom) * height >= 0.75f
         return best.takeIf {
-            moved && bestScore >= MIN_ACCEPTED_SCORE && bestScore >= baseline * MIN_IMPROVEMENT
+            moved && bestScore >= MIN_ACCEPTED_SCORE &&
+                bestScore >= baseline * MIN_IMPROVEMENT && bestScore - baseline >= MIN_SCORE_GAIN
         }
     }
 

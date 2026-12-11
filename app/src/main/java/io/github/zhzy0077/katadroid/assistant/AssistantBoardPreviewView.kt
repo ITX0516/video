@@ -42,15 +42,15 @@ internal class AssistantBoardPreviewView(context: Context) : View(context) {
     }
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-        setMeasuredDimension(dp(148), dp(174))
+        setMeasuredDimension(dp(120), dp(146))
     }
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
-        textPaint.textSize = dp(10).toFloat()
-        val side = min(width - dp(16), dp(136)).toFloat()
+        textPaint.textSize = dp(9).toFloat()
+        val side = min(width - dp(14), dp(106)).toFloat()
         val left = (width - side) / 2f
-        val top = dp(6).toFloat()
+        val top = dp(4).toFloat()
         drawBoard(canvas, left, top, side)
         val percentages = blackWinRate?.let(::winRatePercentages)
         val labelY = top + side + dp(17)
