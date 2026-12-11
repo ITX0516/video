@@ -15,7 +15,8 @@ object BoardGridLocator {
 
     /**
      * Average dark-line evidence along the expected grid. A frame that no longer matches the board
-     * (window moved, board size changed, another app) scores far below a valid one.
+     * (window moved, board size changed, another app) scores far below a valid one. The weaker axis
+     * decides, so a frame shifted along a single axis is still detected as invalid.
      */
     fun support(
         width: Int,
@@ -27,7 +28,28 @@ object BoardGridLocator {
         val intervals = calibration.boardSize - 1
         val spacingX = (calibration.right - calibration.left) * width / intervals
         val spacingY = (calibration.bottom - calibration.top) * height / intervals
-        return gridScore(width, height, calibration, spacingX, spacingY, pixel)
+        val left = calibration.left * width
+        val top = calibration.top * height
+        val right = calibration.right * width
+        val bottom = calibration.bottom * height
+        val vertical = FloatArray(calibration.boardSize) { line ->
+            val x = left + (right - left) * line / intervals
+            lineScore(width, height, top, bottom, x, true, spacingX, pixel)
+        }
+        val horizontal = FloatArray(calibration.boardSize) { line ->
+            val y = top + (bottom - top) * line / intervals
+            lineScore(width, height, left, right, y, false, spacingY, pixel)
+        }
+        return minOf(axisScore(vertical), axisScore(horizontal))
+    }
+
+    /** Ignores only the weakest lines, which may be hidden by stones or adjacent UI. */
+    private fun axisScore(scores: FloatArray): Float {
+        scores.sort()
+        val count = scores.size * 3 / 4
+        var total = 0f
+        for (index in scores.size - count until scores.size) total += scores[index]
+        return total / count
     }
 
     fun locate(
@@ -107,12 +129,7 @@ object BoardGridLocator {
             scores[line] = lineScore(width, height, top, bottom, x, true, spacingX, pixel)
             scores[boardSize + line] = lineScore(width, height, left, right, y, false, spacingY, pixel)
         }
-        scores.sort()
-        // Ignore only the weakest lines, which may be hidden by stones or adjacent UI.
-        val count = scores.size * 3 / 4
-        var total = 0f
-        for (index in scores.size - count until scores.size) total += scores[index]
-        return total / count
+        return axisScore(scores)
     }
 
     private fun lineScore(

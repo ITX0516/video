@@ -30,3 +30,6 @@ signing.properties
 *.aab
 .env
 .env.*
+
+# Uploaded scratch material (never commit)
+.uploads/

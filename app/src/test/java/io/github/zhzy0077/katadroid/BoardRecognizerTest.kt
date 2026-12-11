@@ -257,6 +257,48 @@ class BoardRecognizerTest {
     }
 
     @Test
+    fun outerLineStonesAreNotDraggedTowardsTheBorderLine() {
+        val size = 400
+        val calibration = BoardCalibration(0.05f, 0.05f, 0.95f, 0.95f)
+        val black = rgb(35, 30, 25)
+        val white = rgb(238, 236, 228)
+        val stones = mapOf(
+            0 to black, 18 to white, 342 to white, 360 to black, 9 to black, 171 to white,
+        )
+        val expected = MutableList(361) { 0 }.apply {
+            this[0] = 1
+            this[18] = 2
+            this[342] = 2
+            this[360] = 1
+            this[9] = 1
+            this[171] = 2
+        }
+        val recognized = BoardRecognizer.recognize(
+            size, size, calibration, 0, woodBoardPixel(size, calibration, 0, stones),
+        )
+        assertEquals(expected, recognized.colors)
+    }
+
+    @Test
+    fun gridSupportDropsWhenTheFrameNoLongerMatchesTheBoard() {
+        val size = 400
+        val actual = BoardCalibration(0.1f, 0.1f, 0.9f, 0.9f)
+        val pixel = woodBoardPixel(size, actual, 0, emptyMap())
+        val aligned = BoardGridLocator.support(size, size, actual, pixel)
+        val spacing = (actual.right - actual.left) / 18f
+        val shifted = BoardGridLocator.support(
+            size, size,
+            actual.copy(
+                left = actual.left + spacing * 0.5f, right = actual.right + spacing * 0.5f,
+                top = actual.top + spacing * 0.5f, bottom = actual.bottom + spacing * 0.5f,
+            ),
+            pixel,
+        )
+        assertTrue("Aligned support $aligned", aligned >= 0.08f)
+        assertTrue("Shifted support $shifted", shifted < aligned * 0.5f)
+    }
+
+    @Test
     fun uniformWhiteOrPaleBackgroundDoesNotInventWhiteStones() {
         val width = 320
         val height = 240

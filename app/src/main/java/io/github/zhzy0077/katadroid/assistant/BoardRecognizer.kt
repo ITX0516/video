@@ -10,18 +10,34 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 
 // Stones fill most of a cell, so the disk stays well inside a stone even with a slightly
-// imperfect frame. Empty points read as the board's own wood/paper colour.
+// imperfect frame. Sampling the diagonals avoids the two grid lines and the star point,
+// which would otherwise pull an empty crossing towards "stone" colours.
 private const val CENTER_RADIUS = 0.26f
-private const val CENTER_SAMPLES = 21
-// A saturated board (wood, bamboo) is the common case; stones are nearly neutral.
-private const val WOOD_MIN_SATURATION = 0.25f
-private const val BLACK_LUMINANCE_RATIO = 0.60f
-private const val BLACK_LUMINANCE_MAX = 96f
+private const val CENTER_SAMPLES = 16
+// Stones on the outer lines extend past the outermost grid lines, so sampling must be
+// allowed to follow them into the board margin instead of collapsing onto the border line.
+private const val SAMPLE_MARGIN = 0.3f
+// Wood (or paper) is saturated; black and white stones are nearly neutral. The board colour
+// is therefore taken from saturated crossings only, so a cream control panel or a bright
+// stone count cannot move the reference and hide every white stone.
+private const val WOOD_MIN_SATURATION = 0.15f
+private const val WOOD_MIN_FRACTION = 0.15f
+private const val WOOD_MODE_TOLERANCE = 20f
+private const val BLACK_LUMINANCE_RATIO = 0.62f
+private const val BLACK_LUMINANCE_MAX = 110f
 private const val BLACK_MAX_SATURATION = 0.35f
-private const val WHITE_MIN_LUMINANCE = 185f
+private const val MIN_BLACK_SATURATION = 0.20f
+private const val BLACK_SATURATION_RATIO = 0.75f
+private const val VERY_DARK_LUMINANCE = 75f
+private const val WHITE_MIN_LUMINANCE = 190f
 private const val WHITE_LUMINANCE_MARGIN = 8f
-private const val WHITE_MAX_SATURATION = 0.20f
-private const val UNKNOWN_LUMINANCE_DELTA = 32f
+private const val WHITE_MAX_SATURATION = 0.35f
+private const val MIN_WHITE_SATURATION = 0.20f
+private const val WHITE_SATURATION_RATIO = 0.55f
+// Very pale boards leave almost no luminance headroom above the wood colour.
+private const val NEAR_NEUTRAL_SATURATION = 0.10f
+private const val WHITE_BRIGHT_WOOD_MARGIN = 4f
+private const val UNKNOWN_LUMINANCE_DELTA = 30f
 private const val UNKNOWN_MAX_SATURATION = 0.20f
 
 enum class NextPlayerMode { AUTO, BLACK, WHITE }
@@ -103,27 +119,43 @@ object BoardRecognizer {
         val bottom = (calibration.bottom * height).roundToInt().coerceIn(top, height - 1)
         val gridSpacing = min(right - left, bottom - top).toFloat() / (boardSize - 1)
         val centerRadius = max(1f, gridSpacing * CENTER_RADIUS)
+        val bounds = SampleBounds(
+            left = (left - gridSpacing * SAMPLE_MARGIN).coerceAtLeast(0f),
+            top = (top - gridSpacing * SAMPLE_MARGIN).coerceAtLeast(0f),
+            right = (right + gridSpacing * SAMPLE_MARGIN).coerceAtMost(width - 1f),
+            bottom = (bottom + gridSpacing * SAMPLE_MARGIN).coerceAtMost(height - 1f),
+        )
         val samples = Array(area) { move ->
             sampleIntersection(
-                pixel, left, top, right, bottom,
-                calibration.point(move, width, height, quarterTurns), centerRadius,
+                pixel, bounds, calibration.point(move, width, height, quarterTurns), centerRadius,
             )
         }
-        // Most crossings are empty; the board colour is the reference for both stone colours.
-        val woodLuminance = woodLuminance(samples)
-        val blackLimit = min(BLACK_LUMINANCE_MAX, woodLuminance * BLACK_LUMINANCE_RATIO)
-        val whiteFloor = max(WHITE_MIN_LUMINANCE, woodLuminance + WHITE_LUMINANCE_MARGIN)
+        val wood = woodReference(samples)
+        val blackLimit = min(BLACK_LUMINANCE_MAX, wood.luminance * BLACK_LUMINANCE_RATIO)
+        val whiteFloor = max(WHITE_MIN_LUMINANCE, wood.luminance + WHITE_LUMINANCE_MARGIN)
+        val blackMaxSaturation = min(
+            BLACK_MAX_SATURATION, max(MIN_BLACK_SATURATION, wood.saturation * BLACK_SATURATION_RATIO),
+        )
+        val whiteMaxSaturation = min(
+            WHITE_MAX_SATURATION, max(MIN_WHITE_SATURATION, wood.saturation * WHITE_SATURATION_RATIO),
+        )
         val colors = IntArray(area)
         for (move in 0 until area) {
             val value = samples[move]
             colors[move] = when {
                 // Black stones are far darker than the board and almost neutral.
-                value.luminance <= blackLimit && value.saturation <= BLACK_MAX_SATURATION -> 1
+                value.luminance <= blackLimit &&
+                    (value.saturation <= blackMaxSaturation || value.luminance <= VERY_DARK_LUMINANCE) -> 1
                 // White/ivory stones are much brighter than the board and almost neutral.
-                value.luminance >= whiteFloor && value.saturation <= WHITE_MAX_SATURATION -> 2
+                value.luminance >= whiteFloor && value.saturation <= whiteMaxSaturation -> 2
+                // On very bright themes the stone only adds a few levels of luminance; being
+                // neutral and brighter than the wood still separates it from the board itself.
+                value.luminance >= wood.luminance + WHITE_BRIGHT_WOOD_MARGIN &&
+                    value.luminance >= WHITE_MIN_LUMINANCE &&
+                    value.saturation <= NEAR_NEUTRAL_SATURATION -> 2
                 // A neutral patch that is neither colour is occupied but unclear (covered/transition).
-                abs(value.luminance - woodLuminance) >= UNKNOWN_LUMINANCE_DELTA &&
-                    value.saturation <= UNKNOWN_MAX_SATURATION -> 3
+                value.saturation <= UNKNOWN_MAX_SATURATION &&
+                    abs(value.luminance - wood.luminance) >= UNKNOWN_LUMINANCE_DELTA -> 3
                 // Saturated marks (capture boxes, move markers) sit on normally empty points.
                 else -> 0
             }
@@ -131,14 +163,20 @@ object BoardRecognizer {
         return RecognizedBoard(colors.asList(), boardSize)
     }
 
+    private data class SampleBounds(
+        val left: Float,
+        val top: Float,
+        val right: Float,
+        val bottom: Float,
+    )
+
     private data class IntersectionSample(val luminance: Float, val saturation: Float)
+
+    private data class WoodReference(val luminance: Float, val saturation: Float)
 
     private fun sampleIntersection(
         pixel: (x: Int, y: Int) -> Int,
-        left: Int,
-        top: Int,
-        right: Int,
-        bottom: Int,
+        bounds: SampleBounds,
         center: ScreenPoint,
         centerRadius: Float,
     ): IntersectionSample {
@@ -147,9 +185,9 @@ object BoardRecognizer {
         var index = 0
         for (gridY in -2..2) {
             for (gridX in -2..2) {
-                if (gridX * gridX + gridY * gridY > 5) continue
+                if (gridX == 0 || gridY == 0) continue
                 val color = sample(
-                    pixel, left, top, right, bottom,
+                    pixel, bounds,
                     center.x + gridX * centerRadius / 2.25f,
                     center.y + gridY * centerRadius / 2.25f,
                 )
@@ -161,28 +199,61 @@ object BoardRecognizer {
         return IntersectionSample(median(luminances), median(saturations))
     }
 
-    /** Board colour from crossings that look like a saturated board rather than a stone. */
-    private fun woodLuminance(samples: Array<IntersectionSample>): Float {
-        val saturated = FloatArray(samples.size)
+    /**
+     * Board colour from crossings that look like saturated board rather than a stone or our own
+     * cream panel. Most crossings are empty, so this stays stable even on a very full board.
+     */
+    private fun woodReference(samples: Array<IntersectionSample>): WoodReference {
+        val luminances = FloatArray(samples.size)
+        val saturations = FloatArray(samples.size)
         var count = 0
         for (sample in samples) {
-            if (sample.saturation >= WOOD_MIN_SATURATION) saturated[count++] = sample.luminance
+            if (sample.saturation >= WOOD_MIN_SATURATION) {
+                luminances[count] = sample.luminance
+                saturations[count] = sample.saturation
+                count++
+            }
         }
-        if (count * 5 >= samples.size) return median(saturated.copyOf(count))
-        return median(FloatArray(samples.size) { samples[it].luminance })
+        if (count >= samples.size * WOOD_MIN_FRACTION) {
+            return WoodReference(median(luminances.copyOf(count)), median(saturations.copyOf(count)))
+        }
+        // A neutral (paper/grey) board has no saturation to rely on. The largest luminance cluster
+        // is still the board, even when stones cover almost half of it.
+        val mode = luminanceMode(samples)
+        var near = 0
+        for (sample in samples) {
+            if (abs(sample.luminance - mode) > WOOD_MODE_TOLERANCE) continue
+            luminances[near] = sample.luminance
+            saturations[near] = sample.saturation
+            near++
+        }
+        if (near >= samples.size * WOOD_MIN_FRACTION) {
+            return WoodReference(median(luminances.copyOf(near)), median(saturations.copyOf(near)))
+        }
+        return WoodReference(
+            median(FloatArray(samples.size) { samples[it].luminance }),
+            median(FloatArray(samples.size) { samples[it].saturation }),
+        )
+    }
+
+    private fun luminanceMode(samples: Array<IntersectionSample>): Float {
+        val bins = IntArray(32)
+        for (sample in samples) {
+            bins[(sample.luminance / 8f).toInt().coerceIn(0, bins.size - 1)]++
+        }
+        var best = 0
+        for (index in bins.indices) if (bins[index] > bins[best]) best = index
+        return best * 8f + 4f
     }
 
     private fun sample(
         pixel: (x: Int, y: Int) -> Int,
-        left: Int,
-        top: Int,
-        right: Int,
-        bottom: Int,
+        bounds: SampleBounds,
         x: Float,
         y: Float,
     ): Int {
-        val clampedX = x.roundToInt().coerceIn(left, right)
-        val clampedY = y.roundToInt().coerceIn(top, bottom)
+        val clampedX = x.coerceIn(bounds.left, bounds.right).roundToInt()
+        val clampedY = y.coerceIn(bounds.top, bounds.bottom).roundToInt()
         return pixel(clampedX, clampedY)
     }
 

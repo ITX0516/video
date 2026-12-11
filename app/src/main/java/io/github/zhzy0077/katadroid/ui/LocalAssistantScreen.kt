@@ -22,6 +22,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -54,6 +55,11 @@ internal fun LocalAssistantScreen(onBack: () -> Unit) {
     var boardSize by remember { mutableStateOf(AssistantPreferences.boardSize(context)) }
     var quarterTurns by remember { mutableStateOf(AssistantPreferences.quarterTurns(context)) }
     val owner = LocalLifecycleOwner.current
+
+    // Auto-detection can switch a 19-line board to 13/9 lines; keep the selection chips in sync.
+    LaunchedEffect(state.boardSize, state.running) {
+        if (state.running) boardSize = state.boardSize
+    }
 
     DisposableEffect(owner, context) {
         val observer = LifecycleEventObserver { _, event ->
