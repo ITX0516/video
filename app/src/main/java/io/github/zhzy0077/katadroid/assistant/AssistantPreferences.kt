@@ -12,6 +12,7 @@ internal object AssistantPreferences {
     private const val BOTTOM = "bottom"
     private const val NEXT_PLAYER = "next_player"
     private const val QUARTER_TURNS = "quarter_turns"
+    private const val BOARD_SIZE = "board_size"
 
     private fun preferences(context: Context) = context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
 
@@ -19,11 +20,11 @@ internal object AssistantPreferences {
 
     fun loadCalibration(context: Context, width: Int, height: Int): BoardCalibration {
         val p = preferences(context)
-        val fallback = defaultBoardCalibration(width, height)
+        val fallback = defaultBoardCalibration(width, height).copy(boardSize = boardSize(context))
         if (!p.getBoolean(CALIBRATED, false)) return fallback
         return runCatching {
             BoardCalibration(p.getFloat(LEFT, fallback.left), p.getFloat(TOP, fallback.top),
-                p.getFloat(RIGHT, fallback.right), p.getFloat(BOTTOM, fallback.bottom))
+                p.getFloat(RIGHT, fallback.right), p.getFloat(BOTTOM, fallback.bottom), fallback.boardSize)
         }.getOrDefault(fallback)
     }
 
@@ -47,5 +48,16 @@ internal object AssistantPreferences {
 
     fun setQuarterTurns(context: Context, turns: Int) {
         preferences(context).edit { putInt(QUARTER_TURNS, ((turns % 4) + 4) % 4) }
+    }
+
+    fun boardSize(context: Context): Int = preferences(context).getInt(BOARD_SIZE, 19)
+        .takeIf { it in SUPPORTED_BOARD_SIZES } ?: 19
+
+    fun setBoardSize(context: Context, size: Int) {
+        require(size in SUPPORTED_BOARD_SIZES) { "Board size must be 9, 13, or 19" }
+        preferences(context).edit {
+            putInt(BOARD_SIZE, size)
+            if (size != boardSize(context)) putBoolean(CALIBRATED, false)
+        }
     }
 }

@@ -6,13 +6,12 @@ import kotlin.math.max
 import kotlin.math.roundToInt
 
 /**
- * Finds a 19x19 grid anywhere on the screen from dark-line projections. Nineteen evenly spaced,
+ * Finds the selected square grid anywhere on the screen from dark-line projections. Evenly spaced,
  * orthogonal lines are strong geometric evidence, so no manual corner handles are needed. A wrong
  * frame is never invented: without enough line support the result is null and calibration falls back
  * to the saved or manual rectangle.
  */
 object BoardAutoLocator {
-    private const val BOARD_LINES = 19
     private const val LINE_OFFSET = 4
     private const val ALONG_STEP = 3
     private const val ACROSS_STEP = 2
@@ -20,40 +19,44 @@ object BoardAutoLocator {
     private const val TOP_FRACTION = 0.30f
     private const val MIN_LINE_STRENGTH = 5f
     private const val MIN_PEAKS = 5
-    private const val MIN_COVERAGE = 12
     private const val MIN_SPACING_FRACTION = 1f / 40f
-    private const val MAX_SPACING_FRACTION = 1f / 18f
     private const val MIN_BOARD_FRACTION = 0.45f
     private const val SPACING_RATIO_TOLERANCE = 0.18f
     private const val MIN_SCORE_FRACTION = 0.28f
 
     private data class Fit(val origin: Float, val spacing: Float)
 
-    fun locate(bitmap: Bitmap): BoardCalibration? {
+    fun locate(bitmap: Bitmap, boardSize: Int = 19): BoardCalibration? {
         val width = bitmap.width
         val height = bitmap.height
         if (width <= 0 || height <= 0) return null
         val pixels = IntArray(width * height)
         bitmap.getPixels(pixels, 0, width, 0, 0, width, height)
-        return locate(width, height) { x, y -> pixels[y * width + x] }
+        return locate(width, height, { x, y -> pixels[y * width + x] }, boardSize)
     }
 
-    fun locate(width: Int, height: Int, pixel: (x: Int, y: Int) -> Int): BoardCalibration? {
+    fun locate(
+        width: Int,
+        height: Int,
+        pixel: (x: Int, y: Int) -> Int,
+        boardSize: Int = 19,
+    ): BoardCalibration? {
         require(width > 0 && height > 0) { "Image dimensions must be positive" }
+        require(boardSize in SUPPORTED_BOARD_SIZES) { "Board size must be 9, 13, or 19" }
         val vertical = profile(width, height, pixel, vertical = true)
         val horizontal = profile(width, height, pixel, vertical = false)
         val shortSide = minOf(width, height).toFloat()
-        val xFit = fit(vertical, shortSide) ?: return null
-        val yFit = fit(horizontal, shortSide) ?: return null
+        val xFit = fit(vertical, shortSide, boardSize) ?: return null
+        val yFit = fit(horizontal, shortSide, boardSize) ?: return null
         if (abs(xFit.spacing / yFit.spacing - 1f) > SPACING_RATIO_TOLERANCE) return null
-        val boardWidth = 18f * xFit.spacing
-        val boardHeight = 18f * yFit.spacing
+        val boardWidth = (boardSize - 1) * xFit.spacing
+        val boardHeight = (boardSize - 1) * yFit.spacing
         if (boardWidth < shortSide * MIN_BOARD_FRACTION || boardHeight < shortSide * MIN_BOARD_FRACTION) return null
         val left = xFit.origin / width
         val right = (xFit.origin + boardWidth) / width
         val top = yFit.origin / height
         val bottom = (yFit.origin + boardHeight) / height
-        return runCatching { BoardCalibration(left, top, right, bottom) }.getOrNull()
+        return runCatching { BoardCalibration(left, top, right, bottom, boardSize) }.getOrNull()
     }
 
     private fun profile(
@@ -90,7 +93,7 @@ object BoardAutoLocator {
         return if (normalize(values)) values else FloatArray(0)
     }
 
-    private fun fit(values: FloatArray, shortSide: Float): Fit? {
+    private fun fit(values: FloatArray, shortSide: Float, boardSize: Int): Fit? {
         if (values.isEmpty()) return null
         val size = values.size
         val peaks = ArrayList<Int>()
@@ -102,7 +105,7 @@ object BoardAutoLocator {
         }
         if (peaks.size < MIN_PEAKS) return null
         val minSpacing = shortSide * MIN_SPACING_FRACTION
-        val maxSpacing = shortSide * MAX_SPACING_FRACTION
+        val maxSpacing = shortSide / (boardSize - 1)
 
         // A thick line produces several adjacent peak pixels; merge them into one line position.
         val lines = mergePeaks(values, peaks, maxSpacing * 0.35f)
@@ -120,8 +123,8 @@ object BoardAutoLocator {
         var bestOrigin = -1f
         var bestScore = 0f
         var candidate = phaseOf(lines, spacing)
-        while (candidate + 18f * spacing <= size) {
-            val score = score(values, candidate, spacing)
+        while (candidate + (boardSize - 1) * spacing <= size) {
+            val score = score(values, candidate, spacing, boardSize)
             if (score > bestScore) {
                 bestScore = score
                 bestOrigin = candidate
@@ -129,8 +132,8 @@ object BoardAutoLocator {
             candidate += spacing
         }
         if (bestOrigin < 0f || bestScore < MIN_SCORE_FRACTION) return null
-        val fitted = refineByLeastSquares(lines, bestOrigin, spacing) ?: return null
-        if (fitted.origin < 0f || fitted.origin + 18f * fitted.spacing > size) return null
+        val fitted = refineByLeastSquares(lines, bestOrigin, spacing, boardSize) ?: return null
+        if (fitted.origin < 0f || fitted.origin + (boardSize - 1) * fitted.spacing > size) return null
         return fitted
     }
 
@@ -166,7 +169,7 @@ object BoardAutoLocator {
         return base
     }
 
-    private fun refineByLeastSquares(lines: List<Int>, origin: Float, spacing: Float): Fit? {
+    private fun refineByLeastSquares(lines: List<Int>, origin: Float, spacing: Float, boardSize: Int): Fit? {
         var intercept = origin
         var slope = spacing
         repeat(2) {
@@ -177,7 +180,7 @@ object BoardAutoLocator {
             var sumKP = 0.0
             for (line in lines) {
                 val index = ((line - intercept) / slope).roundToInt()
-                if (index < 0 || index > 18) continue
+                if (index < 0 || index >= boardSize) continue
                 if (abs(line - (intercept + index * slope)) > slope * 0.35f) continue
                 count++
                 sumK += index
@@ -185,7 +188,7 @@ object BoardAutoLocator {
                 sumKK += index.toDouble() * index
                 sumKP += index.toDouble() * line
             }
-            if (count < 8) return null
+            if (count < minOf(8, boardSize)) return null
             val denominator = count * sumKK - sumK * sumK
             if (denominator == 0.0) return null
             slope = ((count * sumKP - sumK * sumP) / denominator).toFloat()
@@ -195,18 +198,18 @@ object BoardAutoLocator {
         return Fit(intercept, slope)
     }
 
-    private fun score(values: FloatArray, origin: Float, spacing: Float): Float {
-        if (origin < 0f || origin + 18f * spacing > values.size) return 0f
+    private fun score(values: FloatArray, origin: Float, spacing: Float, boardSize: Int): Float {
+        if (origin < 0f || origin + (boardSize - 1) * spacing > values.size) return 0f
         val tolerance = spacing * 0.16f
         var coverage = 0
         var total = 0f
-        for (line in 0 until BOARD_LINES) {
+        for (line in 0 until boardSize) {
             val peak = localPeak(values, origin + line * spacing, tolerance)
             if (peak > 0f) coverage++
             total += peak
         }
-        if (coverage < MIN_COVERAGE) return 0f
-        return total / BOARD_LINES
+        if (coverage < boardSize * 2 / 3) return 0f
+        return total / boardSize
     }
 
     private fun localPeak(values: FloatArray, position: Float, tolerance: Float): Float {

@@ -237,7 +237,7 @@
     <string name="assistant_title">悬浮分析</string>
     <string name="assistant_local_title">本机棋盘助手</string>
     <string name="assistant_entry_hint">把 KataGo 候选点投影到其他围棋 App 的棋盘上</string>
-    <string name="assistant_description">从屏幕识别校准后的 19 路棋盘并自动微调网格，在本机分析稳定局面，再把确认安全的 A / B / C 候选点投影回原棋盘。</string>
+    <string name="assistant_description">从屏幕识别校准后的 9、13 或 19 路棋盘并自动微调网格，在本机分析稳定局面，再把确认安全的 A / B / C 候选点投影回原棋盘。</string>
     <string name="assistant_privacy">屏幕画面仅在内存中处理，不保存、不上传，也不使用网络。</string>
     <string name="assistant_manual_only">仅手动落子：不使用无障碍服务、自动点击、在线账号或云端服务。</string>
     <string name="assistant_status_title">助手状态</string>
@@ -255,12 +255,14 @@
     <string name="assistant_start_failed">无法启动本机助手。</string>
     <string name="assistant_recognition_failed">无法识别当前屏幕。</string>
     <string name="assistant_board_settings">棋盘识别</string>
+    <string name="assistant_board_size">棋盘尺寸</string>
+    <string name="assistant_board_size_hint">请选择另一个 App 实际使用的棋盘路数。切换尺寸后会重置校准，并重新自动定位棋盘。</string>
     <string name="assistant_next_player">当前行棋方</string>
     <string name="assistant_next_player_hint">自动模式根据黑白子数交替判断。让子棋或特殊局面可手动指定黑方或白方。</string>
     <string name="assistant_rotation">棋盘方向</string>
     <string name="assistant_how_to">使用方法</string>
     <string name="assistant_instructions">1. 允许悬浮窗，启动助手并同意屏幕捕获。\n2. 助手会根据棋盘网格线自动寻找棋盘。若没有找到，点“校准”并把 1、2 两个手柄拖到左上、右下的角点交叉处；“校准”会先重试自动识别，失败后才等待手动拖动。\n3. 对照悬浮小棋盘与实际棋盘。橙色叉号是不确定的交叉点，按空点参与估计，也不会在其上投影候选。\n4. 黑白胜率条显示 KataGo 对当前局面的估计。请在原 App 中自行落子。旋转屏幕会停止助手，需重新启动。</string>
-    <string name="assistant_engine_hint">使用当前模型、后端、规则、贴目和搜索预算。识别适用于棋子与背景对比清晰的 19 路棋盘。</string>
+    <string name="assistant_engine_hint">使用当前模型、后端、规则、贴目和搜索预算。识别适用于棋子与背景对比清晰的 9、13 和 19 路棋盘。</string>
     <string name="assistant_notification_channel">本机棋盘助手</string>
     <string name="assistant_notification_title">KataDroid 悬浮分析</string>
     <string name="assistant_notification_text">屏幕识别与 KataGo 正在本机运行</string>

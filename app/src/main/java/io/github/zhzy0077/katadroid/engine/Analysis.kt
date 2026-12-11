@@ -31,18 +31,22 @@ data class AnalysisPosition(
     val initialPlayer: Int = 1,
     val moveColors: List<Int> = moves.indices.map { if (it % 2 == 0) initialPlayer else 3 - initialPlayer },
     val nextPlayer: Int = moveColors.lastOrNull()?.let { 3 - it } ?: initialPlayer,
+    val boardSize: Int = 19,
 ) {
+    val pass get() = boardSize * boardSize
+
     init {
-        require(moves.size <= 2000 && moves.all { it in 0..PASS })
+        require(boardSize in 2..19)
+        require(moves.size <= 2000 && moves.all { it in 0..pass })
         require(validKomi(komi)) { "Komi must be between -400 and 400" }
         require(initialPlayer in 1..2 && nextPlayer in 1..2)
         require(moveColors.size == moves.size && moveColors.all { it in 1..2 })
-        require((initialBlack + initialWhite).all { it in 0 until PASS })
+        require((initialBlack + initialWhite).all { it in 0 until pass })
         require((initialBlack + initialWhite).distinct().size == initialBlack.size + initialWhite.size)
     }
     val key: String by lazy {
         // Model identity belongs to the cache namespace, not to an SGF position.
-        val identity = "katadroid-position-v3|${rules.id}|19|$komi|$initialPlayer|$nextPlayer|" +
+        val identity = "katadroid-position-v3|${rules.id}|$boardSize|$komi|$initialPlayer|$nextPlayer|" +
             "${initialBlack.sorted()}|${initialWhite.sorted()}|$moves|$moveColors"
         MessageDigest.getInstance("SHA-256").digest(identity.toByteArray()).joinToString("") { "%02x".format(it.toInt() and 255) }
     }
@@ -55,6 +59,7 @@ data class AnalysisPosition(
     fun json() = JSONObject().put("moves", JSONArray(moves)).put("komi", komi).put("rules", rules.id)
         .put("initialBlack", JSONArray(initialBlack)).put("initialWhite", JSONArray(initialWhite))
         .put("initialPlayer", initialPlayer).put("moveColors", JSONArray(moveColors)).put("nextPlayer", nextPlayer)
+        .put("boardSize", boardSize)
 
     companion object {
         fun parse(json: JSONObject): AnalysisPosition {
@@ -63,7 +68,8 @@ data class AnalysisPosition(
             val colors = json.optJSONArray("moveColors")?.ints() ?: moves.indices.map { if (it % 2 == 0) initial else 3 - initial }
             return AnalysisPosition(moves, json.getDouble("komi").toFloat(), GoRules.fromId(json.optString("rules", "chinese")),
                 json.optJSONArray("initialBlack")?.ints().orEmpty(), json.optJSONArray("initialWhite")?.ints().orEmpty(),
-                initial, colors, json.optInt("nextPlayer", colors.lastOrNull()?.let { 3 - it } ?: initial))
+                initial, colors, json.optInt("nextPlayer", colors.lastOrNull()?.let { 3 - it } ?: initial),
+                json.optInt("boardSize", 19))
         }
     }
 }
@@ -113,9 +119,9 @@ data class PositionAnalysis(
             require(!finished || array.length() == 0)
             val candidates = List(array.length()) { i ->
                 val entry = array.getJSONObject(i)
-                val move = entry.getInt("move").also { require(it in 0..PASS) }
+                val move = entry.getInt("move").also { require(it in 0..position.pass) }
                 val pv = entry.getJSONArray("pv").ints().also {
-                    require(it.isNotEmpty() && it.size <= 8 && it.first() == move && it.all { p -> p in 0..PASS }) {
+                    require(it.isNotEmpty() && it.size <= 8 && it.first() == move && it.all { p -> p in 0..position.pass }) {
                         "Invalid principal variation for $move: $it"
                     }
                 }
@@ -124,7 +130,7 @@ data class PositionAnalysis(
             }
             return PositionAnalysis(position, visits, winRate(json), value(json, "blackLead"),
                 value(json, "blackScoreMean"), candidates, backend, finished,
-                if (finished) null else if (json.has("bestMove") && !json.isNull("bestMove")) json.getInt("bestMove").also { require(it in 0..PASS) }
+                if (finished) null else if (json.has("bestMove") && !json.isNull("bestMove")) json.getInt("bestMove").also { require(it in 0..position.pass) }
                 else candidates.firstOrNull()?.move)
         }
     }

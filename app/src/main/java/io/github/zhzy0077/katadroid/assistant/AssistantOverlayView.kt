@@ -73,12 +73,13 @@ internal class AssistantOverlayView(context: Context) : View(context) {
         val result = recognized.filterUnsafeCandidates(analysis ?: return)
         val player = result.position.nextPlayer
         val bestWinRate = result.candidates.maxOfOrNull { it.winRateFor(player) } ?: return
-        val horizontalSpacing = (calibration.right - calibration.left) * width / 18f
-        val verticalSpacing = (calibration.bottom - calibration.top) * height / 18f
+        val intervals = calibration.boardSize - 1
+        val horizontalSpacing = (calibration.right - calibration.left) * width / intervals
+        val verticalSpacing = (calibration.bottom - calibration.top) * height / intervals
         val radius = (min(horizontalSpacing, verticalSpacing) * .32f).coerceIn(11f, 30f)
         textPaint.textSize = radius * .95f
         result.candidates.forEach { candidate ->
-            if (candidate.move !in 0..360) return@forEach
+            if (candidate.move !in recognized.colors.indices) return@forEach
             val point = calibration.point(candidate.move, width, height, quarterTurns)
             val fill = candidateColor(candidate.winRateFor(player), bestWinRate).toArgb()
             markerPaint.color = fill
@@ -97,8 +98,8 @@ internal class AssistantOverlayView(context: Context) : View(context) {
         val right = calibration.right * width
         val bottom = calibration.bottom * height
         canvas.drawRect(left, top, right, bottom, gridPaint)
-        for (index in 0..18) {
-            val fraction = index / 18f
+        for (index in 0 until calibration.boardSize) {
+            val fraction = index.toFloat() / (calibration.boardSize - 1)
             val x = left + (right - left) * fraction
             val y = top + (bottom - top) * fraction
             canvas.drawLine(x, top, x, bottom, gridPaint)

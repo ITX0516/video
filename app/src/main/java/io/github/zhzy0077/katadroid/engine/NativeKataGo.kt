@@ -20,15 +20,16 @@ object NativeKataGo {
     external fun evaluatePosition(handle: Long, position: String, symmetry: Int): String
 }
 
-class BoardSnapshot private constructor(private val data: IntArray) {
-    val blackToMove get() = data[361] == 1
-    val blackCaptures get() = data[362]
-    val whiteCaptures get() = data[363]
-    val finished get() = data[364] != 0
+class BoardSnapshot private constructor(private val data: IntArray, boardSize: Int) {
+    private val area = boardSize * boardSize
+    val blackToMove get() = data[area] == 1
+    val blackCaptures get() = data[area + 1]
+    val whiteCaptures get() = data[area + 2]
+    val finished get() = data[area + 3] != 0
     fun color(point: Int) = data[point]
-    fun isLegal(point: Int) = point in 0..PASS && !finished && data[366 + point] != 0
+    fun isLegal(point: Int) = point in 0..area && !finished && data[area + 5 + point] != 0
 
     companion object {
-        fun from(position: AnalysisPosition) = BoardSnapshot(NativeKataGo.board(position))
+        fun from(position: AnalysisPosition) = BoardSnapshot(NativeKataGo.board(position), position.boardSize)
     }
 }

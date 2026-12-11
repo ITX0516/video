@@ -12,8 +12,6 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
-private const val BOARD_SIZE = 361
-private const val GRID_INTERVALS = 18
 private const val CENTER_RADIUS = 0.30f
 private const val RING_RADIUS = 0.60f
 private const val CENTER_SAMPLES = 21
@@ -31,12 +29,14 @@ private const val MARKER_MAX_LUMINANCE = 205f
 enum class NextPlayerMode { AUTO, BLACK, WHITE }
 
 /** Color 3 is deliberately unknown, not empty: it is visible in the preview and blocks candidates. */
-data class RecognizedBoard(val colors: List<Int>) {
+data class RecognizedBoard(val colors: List<Int>, val boardSize: Int = 19) {
     init {
-        require(colors.size == BOARD_SIZE) { "A board must contain exactly 361 intersections" }
+        require(boardSize in SUPPORTED_BOARD_SIZES) { "Board size must be 9, 13, or 19" }
+        require(colors.size == boardSize * boardSize) { "Board colors must match the selected board size" }
         require(colors.all { it in 0..3 }) { "Intersection colors must be 0, 1, 2, or 3 (unknown)" }
     }
 
+    val pass: Int get() = boardSize * boardSize
     val blackCount: Int get() = colors.count { it == 1 }
     val whiteCount: Int get() = colors.count { it == 2 }
     val unknownCount: Int get() = colors.count { it == 3 }
@@ -55,7 +55,7 @@ data class RecognizedBoard(val colors: List<Int>) {
     }
 
     fun filterUnsafeCandidates(analysis: PositionAnalysis): PositionAnalysis = analysis.copy(
-        candidates = analysis.candidates.filter { it.move == 361 || isCertainlyEmpty(it.move) },
+        candidates = analysis.candidates.filter { it.move == pass || isCertainlyEmpty(it.move) },
     )
 
     /**
@@ -75,6 +75,7 @@ data class RecognizedBoard(val colors: List<Int>) {
             initialBlack = colors.indices.filter { colors[it] == 1 },
             initialWhite = colors.indices.filter { colors[it] == 2 },
             initialPlayer = initialPlayer,
+            boardSize = boardSize,
         )
     }
 }
@@ -98,19 +99,21 @@ object BoardRecognizer {
         require(width > 0 && height > 0) { "Image dimensions must be positive" }
         val boardWidth = (calibration.right - calibration.left) * width
         val boardHeight = (calibration.bottom - calibration.top) * height
-        val gridSpacing = min(boardWidth, boardHeight) / GRID_INTERVALS
+        val boardSize = calibration.boardSize
+        val area = boardSize * boardSize
+        val gridSpacing = min(boardWidth, boardHeight) / (boardSize - 1)
         val centerRadius = gridSpacing * CENTER_RADIUS
         val ringRadius = gridSpacing * RING_RADIUS
-        val samples = Array(BOARD_SIZE) { move ->
+        val samples = Array(area) { move ->
             sampleIntersection(pixel, width, height, calibration.point(move, width, height, quarterTurns),
                 centerRadius, ringRadius)
         }
         // Empty crossings provide a robust estimate of local sampling noise. Stones remain outliers.
-        val noise = median(FloatArray(BOARD_SIZE) { samples[it].contrast })
+        val noise = median(FloatArray(area) { samples[it].contrast })
         val occupancyThreshold = (noise * 2f + 10f)
             .coerceIn(MIN_OCCUPANCY_CONTRAST, MAX_OCCUPANCY_THRESHOLD)
-        val colors = IntArray(BOARD_SIZE)
-        for (move in 0 until BOARD_SIZE) {
+        val colors = IntArray(area)
+        for (move in 0 until area) {
             val value = samples[move]
             val darkContrast = value.ringLuminance - value.centerLuminance
             val lightContrast = -darkContrast
@@ -127,7 +130,7 @@ object BoardRecognizer {
                 else -> 0
             }
         }
-        return RecognizedBoard(colors.asList())
+        return RecognizedBoard(colors.asList(), boardSize)
     }
 
     private data class IntersectionSample(

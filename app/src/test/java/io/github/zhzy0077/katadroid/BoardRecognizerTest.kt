@@ -178,6 +178,23 @@ class BoardRecognizerTest {
     }
 
     @Test
+    fun gridLocatorRefinesSmallBoardsWithSelectedLineCount() {
+        val size = 400
+        for (boardSize in listOf(9, 13)) {
+            val actual = BoardCalibration(0.1f, 0.1f, 0.9f, 0.9f, boardSize)
+            val initial = BoardCalibration(0.1222f, 0.1222f, 0.9222f, 0.9222f, boardSize)
+            val located = BoardGridLocator.locate(size, size, initial, woodBoardPixel(size, actual, 0, emptyMap()))
+            assertTrue("Board size $boardSize", located != null)
+            val refined = located!!
+            assertEquals(boardSize, refined.boardSize)
+            assertEquals(actual.left, refined.left, 0.025f)
+            assertEquals(actual.top, refined.top, 0.025f)
+            assertEquals(actual.right, refined.right, 0.025f)
+            assertEquals(actual.bottom, refined.bottom, 0.025f)
+        }
+    }
+
+    @Test
     fun winRateBarUsesBlackPerspectiveAndComplementaryPercentages() {
         assertEquals(64 to 36, winRatePercentages(63.6f))
         assertEquals(0 to 100, winRatePercentages(0.49f))
@@ -202,6 +219,40 @@ class BoardRecognizerTest {
             val recognized = BoardRecognizer.recognize(size, size, calibration, turns, pixel)
             assertEquals("Rotation $turns", expected, recognized.colors)
             assertEquals(0, recognized.colors[emptyMove])
+        }
+    }
+
+    @Test
+    fun smallBoardsRecognizeStonesAndUseTheirOwnPassCoordinate() {
+        val size = 400
+        for (boardSize in listOf(9, 13)) {
+            val calibration = BoardCalibration(0.05f, 0.05f, 0.95f, 0.95f, boardSize)
+            val blackMove = 1 + boardSize
+            val whiteMove = boardSize - 2 + boardSize
+            val stones = mapOf(blackMove to rgb(35, 30, 25), whiteMove to rgb(238, 236, 228))
+            val expected = MutableList(boardSize * boardSize) { 0 }.apply {
+                this[blackMove] = 1
+                this[whiteMove] = 2
+            }
+            for (turns in 0..3) {
+                val recognized = BoardRecognizer.recognize(
+                    size, size, calibration, turns, woodBoardPixel(size, calibration, turns, stones),
+                )
+                assertEquals("Board $boardSize, rotation $turns", expected, recognized.colors)
+                assertEquals(boardSize, recognized.boardSize)
+            }
+
+            val board = RecognizedBoard(expected, boardSize)
+            val position = board.toPosition(NextPlayerMode.AUTO, GoRules.CHINESE, 7.5f)
+            assertEquals(boardSize, position.boardSize)
+            assertEquals(boardSize * boardSize, position.pass)
+            assertEquals(listOf(blackMove), position.initialBlack)
+            assertEquals(listOf(whiteMove), position.initialWhite)
+            val candidates = listOf(blackMove, whiteMove, board.pass).mapIndexed { index, move ->
+                AnalysisCandidate(('A' + index).toString(), move, 20, 60f, 1f, listOf(move))
+            }
+            val analysis = PositionAnalysis(position, 100, 62.5f, 1.2f, 1.1f, candidates, "test")
+            assertEquals(listOf(board.pass), board.filterUnsafeCandidates(analysis).candidates.map { it.move })
         }
     }
 
@@ -233,7 +284,9 @@ class BoardRecognizerTest {
         val top = calibration.top * size
         val right = calibration.right * size
         val bottom = calibration.bottom * size
-        val spacing = (right - left) / 18f
+        val boardSize = calibration.boardSize
+        val intervals = boardSize - 1
+        val spacing = (right - left) / intervals
         val stoneRadiusSquared = (spacing * 0.40f) * (spacing * 0.40f)
         val stonePixels = stones.map { (move, color) ->
             val center = calibration.point(move, size, size, quarterTurns)
@@ -250,9 +303,9 @@ class BoardRecognizerTest {
             } else {
                 val column = ((x - left) / spacing).roundToInt()
                 val row = ((y - top) / spacing).roundToInt()
-                val onVertical = column in 0..18 && x >= left && x <= right && y >= top && y <= bottom &&
+                val onVertical = column in 0 until boardSize && x >= left && x <= right && y >= top && y <= bottom &&
                     abs(x - (left + column * spacing)) <= 0.75f
-                val onHorizontal = row in 0..18 && x >= left && x <= right && y >= top && y <= bottom &&
+                val onHorizontal = row in 0 until boardSize && x >= left && x <= right && y >= top && y <= bottom &&
                     abs(y - (top + row * spacing)) <= 0.75f
                 if (onVertical || onHorizontal) grid else wood
             }

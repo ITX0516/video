@@ -39,6 +39,27 @@ class BoardAutoLocatorTest {
     }
 
     @Test
+    fun findsNineAndThirteenLineBoards() {
+        val width = 900
+        val height = 1600
+        val left = 80
+        val top = 400
+        for (boardSize in listOf(9, 13)) {
+            val spacing = 720f / (boardSize - 1)
+            val located = BoardAutoLocator.locate(
+                width, height, screen(width, height, left, top, spacing, boardSize), boardSize,
+            )
+            assertTrue("Board size $boardSize", located != null)
+            val calibration = located!!
+            assertEquals(boardSize, calibration.boardSize)
+            assertEquals(left.toFloat() / width, calibration.left, 0.02f)
+            assertEquals(top.toFloat() / height, calibration.top, 0.02f)
+            assertEquals((left + (boardSize - 1) * spacing) / width, calibration.right, 0.02f)
+            assertEquals((top + (boardSize - 1) * spacing) / height, calibration.bottom, 0.02f)
+        }
+    }
+
+    @Test
     fun plainInterfaceWithoutABoardIsRejected() {
         val width = 900
         val height = 1600
@@ -69,12 +90,13 @@ class BoardAutoLocatorTest {
         left: Int,
         top: Int,
         spacing: Float,
+        boardSize: Int = 19,
     ): (Int, Int) -> Int {
         val background = rgb(246, 246, 244)
         val wood = rgb(214, 166, 96)
         val line = rgb(96, 74, 46)
-        val right = left + 18 * spacing
-        val bottom = top + 18 * spacing
+        val right = left + (boardSize - 1) * spacing
+        val bottom = top + (boardSize - 1) * spacing
         return { x, y ->
             when {
                 x < left || x > right || y < top || y > bottom -> background

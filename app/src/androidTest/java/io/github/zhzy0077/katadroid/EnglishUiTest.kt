@@ -43,10 +43,13 @@ class EnglishUiTest {
         ui.onNodeWithTag("open-assistant").performScrollTo().performClick()
         ui.onNodeWithTag("assistant-screen").assertIsDisplayed()
         ui.onNodeWithText("Manual moves only: no accessibility service, automatic clicking, online account or cloud service.").assertIsDisplayed()
+        ui.onNodeWithTag("assistant-board-size-13").performScrollTo().performClick()
         ui.onNodeWithTag("assistant-next-WHITE").performScrollTo().performClick()
         ui.onNodeWithTag("assistant-rotation-2").performScrollTo().performClick()
+        assertEquals(13, AssistantPreferences.boardSize(ui.activity))
         assertEquals(NextPlayerMode.WHITE, AssistantPreferences.nextPlayer(ui.activity))
         assertEquals(2, AssistantPreferences.quarterTurns(ui.activity))
+        AssistantPreferences.setBoardSize(ui.activity, 19)
         AssistantPreferences.setNextPlayer(ui.activity, NextPlayerMode.AUTO)
         AssistantPreferences.setQuarterTurns(ui.activity, 0)
         ui.runOnIdle { document.record.reset() }

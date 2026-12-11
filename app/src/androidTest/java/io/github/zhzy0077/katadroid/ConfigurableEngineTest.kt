@@ -52,6 +52,7 @@ class ConfigurableEngineTest {
         val positions = listOf(empty, empty.copy(rules = GoRules.KOREAN), empty.copy(rules = GoRules.JAPANESE),
             empty.copy(komi = -2.25f), empty.copy(initialBlack = listOf(60)), empty.copy(initialWhite = listOf(60)),
             empty.copy(initialPlayer = 2, nextPlayer = 2), empty.copy(nextPlayer = 2),
+            empty.copy(boardSize = 9), empty.copy(boardSize = 13),
             AnalysisPosition(listOf(60)), AnalysisPosition(listOf(60), moveColors = listOf(2), nextPlayer = 1))
         assertEquals(positions.size, positions.map { it.key }.toSet().size)
         positions.forEach { assertEquals(it, AnalysisPosition.parse(it.json())) }

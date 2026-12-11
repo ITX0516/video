@@ -21,16 +21,22 @@ internal class AssistantBoardPreviewView(context: Context) : View(context) {
     private var board: RecognizedBoard? = null
     private var blackWinRate: Float? = null
     private var quarterTurns = 0
-    private val previewGrid = BoardCalibration(0f, 0f, 1f, 1f)
+    private var previewGrid = BoardCalibration(0f, 0f, 1f, 1f)
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.rgb(36, 53, 43)
         textAlign = Paint.Align.CENTER
     }
 
-    fun update(board: RecognizedBoard?, analysis: PositionAnalysis?, quarterTurns: Int = 0) {
+    fun update(
+        board: RecognizedBoard?,
+        analysis: PositionAnalysis?,
+        quarterTurns: Int = 0,
+        boardSize: Int = board?.boardSize ?: previewGrid.boardSize,
+    ) {
         this.board = board
         this.quarterTurns = quarterTurns
+        previewGrid = previewGrid.copy(boardSize = boardSize)
         blackWinRate = analysis?.blackWinRate?.coerceIn(0f, 100f)
         contentDescription = context.getString(
             R.string.assistant_preview_description,
@@ -81,8 +87,10 @@ internal class AssistantBoardPreviewView(context: Context) : View(context) {
         canvas.drawRoundRect(RectF(left, top, left + side, top + side), dp(5).toFloat(), dp(5).toFloat(), paint)
         paint.color = Color.rgb(91, 70, 42)
         paint.strokeWidth = 1f
-        val spacing = side / 18f
-        for (index in 0..18) {
+        val boardSize = previewGrid.boardSize
+        val intervals = boardSize - 1
+        val spacing = side / intervals
+        for (index in 0 until boardSize) {
             val offset = index * spacing
             canvas.drawLine(left + offset, top, left + offset, top + side, paint)
             canvas.drawLine(left, top + offset, left + side, top + offset, paint)
@@ -95,10 +103,10 @@ internal class AssistantBoardPreviewView(context: Context) : View(context) {
             return
         }
         val radius = spacing * 0.43f
-        for (move in 0..360) {
+        for (move in stones.colors.indices) {
             val color = stones.colors[move]
             if (color == 0) continue
-            val point = previewGrid.point(move, 18, 18, quarterTurns)
+            val point = previewGrid.point(move, intervals, intervals, quarterTurns)
             val x = left + point.x * spacing
             val y = top + point.y * spacing
             paint.style = Paint.Style.FILL

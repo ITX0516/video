@@ -1,12 +1,17 @@
 package io.github.zhzy0077.katadroid.assistant
 
-private const val BOARD_LINES = 19
-private const val LAST_LINE = BOARD_LINES - 1
+internal val SUPPORTED_BOARD_SIZES = listOf(9, 13, 19)
 private const val DEFAULT_BOARD_FRACTION = 0.9f
 
 data class ScreenPoint(val x: Float, val y: Float)
 
-data class BoardCalibration(val left: Float, val top: Float, val right: Float, val bottom: Float) {
+data class BoardCalibration(
+    val left: Float,
+    val top: Float,
+    val right: Float,
+    val bottom: Float,
+    val boardSize: Int = 19,
+) {
     init {
         require(left.isFinite() && top.isFinite() && right.isFinite() && bottom.isFinite()) {
             "Calibration coordinates must be finite"
@@ -17,15 +22,16 @@ data class BoardCalibration(val left: Float, val top: Float, val right: Float, v
         require(left < right && top < bottom) {
             "Calibration must enclose a non-empty rectangle"
         }
+        require(boardSize in SUPPORTED_BOARD_SIZES) { "Board size must be 9, 13, or 19" }
     }
 
     fun point(move: Int, displayWidth: Int, displayHeight: Int, quarterTurns: Int = 0): ScreenPoint {
-        require(move in 0 until BOARD_LINES * BOARD_LINES) { "Move must be in 0..360" }
+        require(move in 0 until boardSize * boardSize) { "Move must be on the selected board" }
         require(displayWidth > 0 && displayHeight > 0) { "Display dimensions must be positive" }
-        val column = move % BOARD_LINES
-        val row = move / BOARD_LINES
-        val u = column.toFloat() / LAST_LINE
-        val v = row.toFloat() / LAST_LINE
+        val column = move % boardSize
+        val row = move / boardSize
+        val u = column.toFloat() / (boardSize - 1)
+        val v = row.toFloat() / (boardSize - 1)
         val width = right - left
         val height = bottom - top
         val turns = ((quarterTurns % 4) + 4) % 4

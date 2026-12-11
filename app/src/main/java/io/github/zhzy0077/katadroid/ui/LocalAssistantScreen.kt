@@ -40,6 +40,7 @@ import io.github.zhzy0077.katadroid.R
 import io.github.zhzy0077.katadroid.assistant.AssistantPreferences
 import io.github.zhzy0077.katadroid.assistant.LocalAssistantService
 import io.github.zhzy0077.katadroid.assistant.NextPlayerMode
+import io.github.zhzy0077.katadroid.assistant.SUPPORTED_BOARD_SIZES
 import io.github.zhzy0077.katadroid.ui.theme.GoColors
 
 @Composable
@@ -50,6 +51,7 @@ internal fun LocalAssistantScreen(onBack: () -> Unit) {
     val projectionManager = remember { context.getSystemService(MediaProjectionManager::class.java) }
     var overlayGranted by remember { mutableStateOf(Settings.canDrawOverlays(context)) }
     var nextPlayer by remember { mutableStateOf(AssistantPreferences.nextPlayer(context)) }
+    var boardSize by remember { mutableStateOf(AssistantPreferences.boardSize(context)) }
     var quarterTurns by remember { mutableStateOf(AssistantPreferences.quarterTurns(context)) }
     val owner = LocalLifecycleOwner.current
 
@@ -116,6 +118,22 @@ internal fun LocalAssistantScreen(onBack: () -> Unit) {
             }
             SettingsCard {
                 SectionTitle(resources.getString(R.string.assistant_board_settings))
+                Text(resources.getString(R.string.assistant_board_size), color = GoColors.Ink)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    SUPPORTED_BOARD_SIZES.forEach { size ->
+                        FilterChip(
+                            selected = boardSize == size,
+                            onClick = {
+                                boardSize = size
+                                AssistantPreferences.setBoardSize(context, size)
+                            },
+                            label = { Text("$size × $size") },
+                            modifier = Modifier.testTag("assistant-board-size-$size"),
+                        )
+                    }
+                }
+                Hint(resources.getString(R.string.assistant_board_size_hint))
+                HorizontalDivider(color = GoColors.Outline)
                 Text(resources.getString(R.string.assistant_next_player), color = GoColors.Ink)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     NextPlayerMode.entries.forEach { mode ->

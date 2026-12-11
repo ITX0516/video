@@ -7,7 +7,6 @@ import kotlin.math.roundToInt
 
 /** Refines an existing calibration by dark grid-line projections; it never invents a board without evidence. */
 object BoardGridLocator {
-    private const val BOARD_LINES = 19
     private const val LINE_SAMPLES = 32
     private const val MIN_ACCEPTED_SCORE = 0.055f
     private const val MIN_IMPROVEMENT = 1.025f
@@ -21,8 +20,9 @@ object BoardGridLocator {
         pixel: (x: Int, y: Int) -> Int,
     ): BoardCalibration? {
         require(width > 0 && height > 0) { "Image dimensions must be positive" }
-        val spacingX = (initial.right - initial.left) * width / 18f
-        val spacingY = (initial.bottom - initial.top) * height / 18f
+        val intervals = initial.boardSize - 1
+        val spacingX = (initial.right - initial.left) * width / intervals
+        val spacingY = (initial.bottom - initial.top) * height / intervals
         val limitX = min(spacingX * 0.55f, 32f)
         val limitY = min(spacingY * 0.55f, 32f)
         val baseline = gridScore(width, height, initial, spacingX, spacingY, pixel)
@@ -81,13 +81,14 @@ object BoardGridLocator {
         val top = calibration.top * height
         val right = calibration.right * width
         val bottom = calibration.bottom * height
-        val scores = FloatArray(BOARD_LINES * 2)
-        for (line in 0 until BOARD_LINES) {
-            val fraction = line / 18f
+        val boardSize = calibration.boardSize
+        val scores = FloatArray(boardSize * 2)
+        for (line in 0 until boardSize) {
+            val fraction = line.toFloat() / (boardSize - 1)
             val x = left + (right - left) * fraction
             val y = top + (bottom - top) * fraction
             scores[line] = lineScore(width, height, top, bottom, x, true, spacingX, pixel)
-            scores[BOARD_LINES + line] = lineScore(width, height, left, right, y, false, spacingY, pixel)
+            scores[boardSize + line] = lineScore(width, height, left, right, y, false, spacingY, pixel)
         }
         scores.sort()
         // Ignore only the weakest lines, which may be hidden by stones or adjacent UI.

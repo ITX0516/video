@@ -248,6 +248,7 @@ internal class LocalAssistantService : Service() {
         })
         controlView.addView(buttons)
         previewView = AssistantBoardPreviewView(this)
+        previewView.update(null, null, boardSize = effectiveCalibration().boardSize)
         controlView.addView(previewView)
         controlParams = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT,
@@ -385,7 +386,7 @@ internal class LocalAssistantService : Service() {
             image = reader.acquireLatestImage() ?: return
             bitmap = bitmap(image)
             if (autoLocate) {
-                val located = BoardAutoLocator.locate(bitmap)
+                val located = BoardAutoLocator.locate(bitmap, checkNotNull(calibration).boardSize)
                 mainHandler.post {
                     if (generation != recognitionGeneration || !running || appForeground) return@post
                     applyAutoCalibration(located)
@@ -482,7 +483,7 @@ internal class LocalAssistantService : Service() {
         val result = currentAnalysis?.takeIf { unchanged && it.position == currentPosition }
         val safeResult = result?.let { board.filterUnsafeCandidates(it) }
         displayedCandidates = if (AppPreferences.load(this).candidates && safeResult != null) {
-            safeResult.candidates.map { it.move }.filter { it in 0..360 }.toSet()
+            safeResult.candidates.map { it.move }.filter { it in board.colors.indices }.toSet()
         } else {
             emptySet()
         }
@@ -548,7 +549,7 @@ internal class LocalAssistantService : Service() {
             pendingBoard?.filterUnsafeCandidates(analysis) ?: analysis
         }
         displayedCandidates = if (showCandidates && safeResult != null) {
-            safeResult.candidates.map { it.move }.filter { it in 0..360 }.toSet()
+            safeResult.candidates.map { it.move }.filter { it in 0 until (position?.pass ?: 0) }.toSet()
         } else {
             emptySet()
         }
@@ -590,7 +591,7 @@ internal class LocalAssistantService : Service() {
         displayedCandidates = emptySet()
         if (::overlayView.isInitialized) {
             overlayView.update(effectiveCalibration(), quarterTurns, null, null, true)
-            previewView.update(null, null)
+            previewView.update(null, null, boardSize = effectiveCalibration().boardSize)
         }
         updateAnalysisTarget()
         publishState { it.copy(unknownStones = 0, visits = 0, error = null) }
@@ -629,6 +630,9 @@ internal class LocalAssistantService : Service() {
             publishState { it.copy(status = LocalAssistantStatus.PAUSED) }
         } else {
             quarterTurns = AssistantPreferences.quarterTurns(this)
+            calibrated = AssistantPreferences.calibrated(this)
+            calibration = AssistantPreferences.loadCalibration(this, displayWidth, displayHeight)
+            resetRefinement()
             resetRecognition()
             if (!calibrated) {
                 autoCalibrateAttempts = AUTO_CALIBRATE_ATTEMPTS

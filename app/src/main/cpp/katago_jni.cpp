@@ -93,12 +93,29 @@ struct Bridge {
 };
 thread_local Bridge* constructingBridge = nullptr;
 
+int boardSize(const json& data) {
+  int size = data.value("boardSize", 19);
+  if (size < 2 || size > 19) throw std::runtime_error("Invalid board size");
+  return size;
+}
+int nnPoint(int point, int size) {
+  return point == size * size ? AREA : point % size + point / size * 19;
+}
+Loc locForPoint(int point, int size) {
+  return NNPos::posToLoc(nnPoint(point, size), size, size, 19, 19);
+}
+int pointForLoc(Loc loc, int size) {
+  return loc == Board::PASS_LOC ? size * size : Location::getY(loc, size) * size + Location::getX(loc, size);
+}
+
 struct Position {
-  Board board{19, 19};
+  const json data;
+  const int size;
+  Board board;
   BoardHistory history;
   Player next = P_BLACK;
-  Position(JNIEnv* env, jstring input) {
-    auto data = json::parse(javaString(env, input));
+  Position(JNIEnv* env, jstring input)
+    : data(json::parse(javaString(env, input))), size(boardSize(data)), board(size, size) {
     float komi = data.at("komi").get<float>();
     if (!std::isfinite(komi) || komi < Rules::MIN_USER_KOMI || komi > Rules::MAX_USER_KOMI)
       throw std::runtime_error("Invalid komi");
@@ -106,12 +123,12 @@ struct Position {
     if (ruleName != "chinese" && ruleName != "korean" && ruleName != "japanese")
       throw std::runtime_error("Unsupported rules");
     std::vector<Move> placements;
-    std::array<bool, AREA> occupied{};
+    std::vector<bool> occupied(size * size, false);
     for (auto entry : {std::pair<const char*, Player>{"initialBlack", P_BLACK}, {"initialWhite", P_WHITE}}) {
       for (int point : data.at(entry.first).get<std::vector<int>>()) {
-        if (point < 0 || point >= AREA || occupied[point]) throw std::runtime_error("Invalid setup stones");
+        if (point < 0 || point >= size * size || occupied[point]) throw std::runtime_error("Invalid setup stones");
         occupied[point] = true;
-        placements.emplace_back(NNPos::posToLoc(point, 19, 19, 19, 19), entry.second);
+        placements.emplace_back(locForPoint(point, size), entry.second);
       }
     }
     if (!board.setStonesFailIfNoLibs(placements)) throw std::runtime_error("Setup contains stones without liberties");
@@ -123,10 +140,10 @@ struct Position {
     if (moves.size() > 2000 || moves.size() != colors.size()) throw std::runtime_error("Invalid record length");
     for (size_t i = 0; i < moves.size(); i++) {
       int point = moves[i];
-      if (point < 0 || point > AREA) throw std::runtime_error("Invalid board coordinate");
+      if (point < 0 || point > size * size) throw std::runtime_error("Invalid board coordinate");
       next = colors[i];
       if (next != P_BLACK && next != P_WHITE) throw std::runtime_error("Invalid move color");
-      Loc loc = NNPos::posToLoc(point, 19, 19, 19, 19);
+      Loc loc = locForPoint(point, size);
       // SGF records the color explicitly, including white-first problems and
       // repeated same-color moves. Keep normal turns fully strict; for an
       // out-of-turn color still reject occupancy/suicide using official Board.
@@ -140,7 +157,7 @@ struct Position {
       // A played record ends on two passes; internal search still uses KataGo's
       // normal territory-scoring encore to evaluate unsettled positions.
       history.makeBoardMoveAssumeLegal(board, loc, next, nullptr, true);
-      if (i > 0 && point == AREA && moves[i-1] == AREA && colors[i-1] != next && !history.isNoResult)
+      if (i > 0 && point == size * size && moves[i-1] == size * size && colors[i-1] != next && !history.isNoResult)
         history.endAndScoreGameNow(board);
       next = getOpp(next);
     }
@@ -305,7 +322,6 @@ Engine& engine(jlong handle) {
   if (!handle) throw std::runtime_error("Engine is closed");
   return *reinterpret_cast<Engine*>(handle);
 }
-int point(Loc loc) { return NNPos::locToPos(loc, 19, 19, 19); }
 }  // namespace
 
 extern "C" JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM* javaVm, void*) { vm = javaVm; return JNI_VERSION_1_6; }
@@ -315,14 +331,15 @@ Java_io_github_zhzy0077_katadroid_engine_NativeKataGo_boardPosition(JNIEnv* env,
   try {
     initialize();
     Position p(env, input);
-    std::array<jint, 728> data{};
-    for (int i = 0; i < AREA; i++) data[i] = p.board.colors[NNPos::posToLoc(i, 19, 19, 19, 19)];
-    data[361] = p.next;
-    data[362] = p.board.numWhiteCaptures;
-    data[363] = p.board.numBlackCaptures;
-    data[364] = p.history.isGameFinished;
-    data[365] = p.history.winner;
-    for (int i = 0; i <= AREA; i++) data[366 + i] = p.history.isLegal(p.board, NNPos::posToLoc(i, 19, 19, 19, 19), p.next);
+    const int area = p.size * p.size;
+    std::vector<jint> data(2 * area + 6, 0);
+    for (int i = 0; i < area; i++) data[i] = p.board.colors[locForPoint(i, p.size)];
+    data[area] = p.next;
+    data[area + 1] = p.board.numWhiteCaptures;
+    data[area + 2] = p.board.numBlackCaptures;
+    data[area + 3] = p.history.isGameFinished;
+    data[area + 4] = p.history.winner;
+    for (int i = 0; i <= area; i++) data[area + 5 + i] = p.history.isLegal(p.board, locForPoint(i, p.size), p.next);
     jintArray result = env->NewIntArray(data.size());
     env->SetIntArrayRegion(result, 0, data.size(), data.data());
     return result;
@@ -381,6 +398,7 @@ static jstring analyzeSearch(JNIEnv* env, jlong handle, jint visits, jint millis
     };
     if (stop()) return nullptr;
     const auto& history = e.search->getRootHist();
+    const auto& rootBoard = e.search->getRootBoard();
     if (history.isGameFinished) {
       // Upstream search deliberately permits continued analysis after two
       // passes. The manual game is over here: report its official board score
@@ -402,7 +420,7 @@ static jstring analyzeSearch(JNIEnv* env, jlong handle, jint visits, jint millis
     json result{{"visits", values.visits}, {"blackWinRate", 50.0 * (1.0 - values.winLossValue)},
                 {"blackLead", -values.lead}, {"blackScoreMean", -values.expectedScore}, {"candidates", json::array()}};
     Loc chosen = e.search->getChosenMoveLoc();
-    if (e.search->isLegalStrict(chosen, e.search->getRootPla())) result["bestMove"] = point(chosen);
+    if (e.search->isLegalStrict(chosen, e.search->getRootPla())) result["bestMove"] = pointForLoc(chosen, rootBoard.x_size);
     std::vector<AnalysisData> choices;
     // Upstream's depth excludes the first candidate move already in the PV.
     e.search->getAnalysisData(choices, 3, false, 7, false);
@@ -410,21 +428,21 @@ static jstring analyzeSearch(JNIEnv* env, jlong handle, jint visits, jint millis
       if (result["candidates"].size() == 3) break;
       if (choice.numVisits <= 0 || !e.search->isLegalStrict(choice.move, e.search->getRootPla())) continue;
       std::vector<int> pv;
-      Board pvBoard = e.search->getRootBoard();
+      Board pvBoard = rootBoard;
       BoardHistory pvHistory = history;
       Player pvPlayer = e.search->getRootPla();
       bool previousPass = !history.moveHistory.empty() && history.moveHistory.back().loc == Board::PASS_LOC;
       for (Loc move : choice.pv) {
         if (pvHistory.isGameFinished || !pvHistory.isLegal(pvBoard, move, pvPlayer)) break;
-        pv.push_back(point(move));
+        pv.push_back(pointForLoc(move, rootBoard.x_size));
         pvHistory.makeBoardMoveAssumeLegal(pvBoard, move, pvPlayer, nullptr, true);
         // Don't expose internal territory-scoring encore moves as playable PV.
         if (previousPass && move == Board::PASS_LOC) break;
         previousPass = move == Board::PASS_LOC;
         pvPlayer = getOpp(pvPlayer);
       }
-      if (pv.empty()) pv.push_back(point(choice.move));
-      result["candidates"].push_back({{"move", point(choice.move)}, {"visits", choice.numVisits},
+      if (pv.empty()) pv.push_back(pointForLoc(choice.move, rootBoard.x_size));
+      result["candidates"].push_back({{"move", pointForLoc(choice.move, rootBoard.x_size)}, {"visits", choice.numVisits},
           {"blackWinRate", 50.0 * (1.0 - choice.winLossValue)}, {"blackLead", -choice.lead}, {"pv", pv}});
     }
     return env->NewStringUTF(result.dump().c_str());
@@ -459,14 +477,18 @@ Java_io_github_zhzy0077_katadroid_engine_NativeKataGo_evaluatePosition(JNIEnv* e
     e.evaluator->evaluate(p.board, p.history, p.next, params, buffer, true, true);
     e.bridge.check();
     const auto& out = *buffer.result;
+    const int area = p.size * p.size;
+    std::vector<float> policy(area + 1);
+    std::vector<float> ownership(area);
+    for (int point = 0; point <= area; point++) policy[point] = out.policyProbs[nnPoint(point, p.size)];
+    for (int point = 0; point < area; point++) ownership[point] = out.whiteOwnerMap[nnPoint(point, p.size)];
     json result{{"blackWinRate", 100.0 * (out.whiteLossProb + 0.5 * out.whiteNoResultProb)},
         {"blackLead", -out.whiteLead}, {"blackScoreMean", -out.whiteScoreMean},
         {"scoreStdev", sqrt(std::max(0.0, static_cast<double>(out.whiteScoreMeanSq) -
           static_cast<double>(out.whiteScoreMean) * out.whiteScoreMean))},
         {"varianceTime", out.varTimeLeft}, {"shorttermWinlossError", out.shorttermWinlossError},
         {"shorttermScoreError", out.shorttermScoreError},
-        {"policy", std::vector<float>(out.policyProbs, out.policyProbs + AREA + 1)},
-        {"whiteOwnership", std::vector<float>(out.whiteOwnerMap, out.whiteOwnerMap + AREA)}};
+        {"policy", policy}, {"whiteOwnership", ownership}};
     return env->NewStringUTF(result.dump().c_str());
   } catch (const std::exception& error) { throwJava(env, error); return nullptr; }
 }

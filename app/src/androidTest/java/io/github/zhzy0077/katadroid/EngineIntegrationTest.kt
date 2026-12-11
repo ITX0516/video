@@ -120,6 +120,43 @@ class EngineIntegrationTest {
     }
 
     @Test
+    fun smallBoardCpuSearchUsesCompactCoordinatesAndEndsOnPasses() {
+        KataGoSession.open(context, Accelerator.CPU).use { session ->
+            for (size in listOf(9, 13)) {
+                val position = AnalysisPosition(emptyList(), boardSize = size)
+                val board = BoardSnapshot.from(position)
+                assertEquals(size * size, position.pass)
+                assertTrue(board.isLegal(position.pass))
+                session.setPosition(position)
+                val result = checkNotNull(session.analyze(32, AtomicBoolean(false)))
+                assertEquals(position, result.position)
+                assertTrue(result.candidates.isNotEmpty())
+                val bestMove = checkNotNull(result.bestMove)
+                assertTrue(bestMove in 0..position.pass)
+                assertTrue(board.isLegal(bestMove))
+                result.candidates.forEach { candidate ->
+                    assertTrue(candidate.move in 0..position.pass)
+                    assertTrue(board.isLegal(candidate.move))
+                    assertTrue(candidate.pv.isNotEmpty())
+                    candidate.pv.forEach { assertTrue(it in 0..position.pass) }
+                    BoardSnapshot.from(position.after(candidate.pv))
+                }
+
+                val finishedPosition = AnalysisPosition(listOf(position.pass, position.pass), boardSize = size)
+                val finishedBoard = BoardSnapshot.from(finishedPosition)
+                assertTrue(finishedBoard.finished)
+                assertFalse(finishedBoard.isLegal(position.pass))
+                session.setPosition(finishedPosition)
+                val score = checkNotNull(session.analyze(32, AtomicBoolean(false)))
+                assertTrue(score.gameFinished)
+                assertEquals(0, score.visits)
+                assertNull(score.bestMove)
+                assertTrue(score.candidates.isEmpty())
+            }
+        }
+    }
+
+    @Test
     fun realSearchReturnsLegalVariationsAndCancelsPromptly() = runBlocking {
         KataGoSession.open(context, Accelerator.CPU).use { session ->
             val position = RecordUiState().position
