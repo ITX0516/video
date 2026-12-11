@@ -3,13 +3,15 @@ package io.github.zhzy0077.katadroid.assistant
 import android.graphics.Bitmap
 import kotlin.math.abs
 import kotlin.math.max
+import kotlin.math.min
 import kotlin.math.roundToInt
 
 /**
  * Finds the selected square grid anywhere on the screen from dark-line projections. Evenly spaced,
- * orthogonal lines are strong geometric evidence, so no manual corner handles are needed. A wrong
- * frame is never invented: without enough line support the result is null and calibration falls back
- * to the saved or manual rectangle.
+ * orthogonal lines are strong geometric evidence, so no manual corner handles are needed. Every
+ * detected line must belong to the fitted lattice, which stops a 13-line board from being mistaken
+ * for a 9-line sub-grid. A wrong frame is never invented: without enough line support the result is
+ * null and calibration falls back to the saved or manual rectangle.
  */
 object BoardAutoLocator {
     private const val LINE_OFFSET = 4
@@ -23,8 +25,13 @@ object BoardAutoLocator {
     private const val MIN_BOARD_FRACTION = 0.45f
     private const val SPACING_RATIO_TOLERANCE = 0.18f
     private const val MIN_SCORE_FRACTION = 0.28f
+    private const val COVERAGE_FRACTION = 0.85f
+    private const val LATTICE_TOLERANCE = 0.30f
+    private const val STRONG_LINE = 0.60f
+    private const val PREFERRED_EXTENT_TOLERANCE = 1.02f
 
-    private data class Fit(val origin: Float, val spacing: Float)
+    private data class Fit(val origin: Float, val spacing: Float, val score: Float)
+    private data class Profiles(val vertical: FloatArray, val horizontal: FloatArray)
 
     fun locate(bitmap: Bitmap, boardSize: Int = 19): BoardCalibration? {
         val width = bitmap.width
@@ -43,11 +50,62 @@ object BoardAutoLocator {
     ): BoardCalibration? {
         require(width > 0 && height > 0) { "Image dimensions must be positive" }
         require(boardSize in SUPPORTED_BOARD_SIZES) { "Board size must be 9, 13, or 19" }
-        val vertical = profile(width, height, pixel, vertical = true)
-        val horizontal = profile(width, height, pixel, vertical = false)
+        val profiles = profiles(width, height, pixel)
+        return calibration(profiles, width, height, boardSize)
+    }
+
+    /**
+     * Finds the best grid over every supported board size, preferring [preferred] when two sizes
+     * explain the same lines. The board may change size between games/apps, so the selected size is
+     * only a hint, not a hard filter.
+     */
+    fun locateBest(bitmap: Bitmap, preferred: Int): BoardCalibration? {
+        val width = bitmap.width
+        val height = bitmap.height
+        if (width <= 0 || height <= 0) return null
+        val pixels = IntArray(width * height)
+        bitmap.getPixels(pixels, 0, width, 0, 0, width, height)
+        return locateBest(width, height, { x, y -> pixels[y * width + x] }, preferred)
+    }
+
+    fun locateBest(
+        width: Int,
+        height: Int,
+        pixel: (x: Int, y: Int) -> Int,
+        preferred: Int,
+    ): BoardCalibration? {
+        require(width > 0 && height > 0) { "Image dimensions must be positive" }
+        require(preferred in SUPPORTED_BOARD_SIZES) { "Board size must be 9, 13, or 19" }
+        val profiles = profiles(width, height, pixel)
+        val sizes = listOf(preferred) + SUPPORTED_BOARD_SIZES.filter { it != preferred }
+        var best: BoardCalibration? = null
+        var bestExtent = 0f
+        for (size in sizes) {
+            val candidate = calibration(profiles, width, height, size) ?: continue
+            val extent = (candidate.right - candidate.left) * width
+            // A larger, fully explained grid wins; the preferred size only breaks near ties.
+            if (best == null || extent > bestExtent * PREFERRED_EXTENT_TOLERANCE) {
+                best = candidate
+                bestExtent = extent
+            }
+        }
+        return best
+    }
+
+    private fun profiles(width: Int, height: Int, pixel: (x: Int, y: Int) -> Int): Profiles = Profiles(
+        vertical = profile(width, height, pixel, vertical = true),
+        horizontal = profile(width, height, pixel, vertical = false),
+    )
+
+    private fun calibration(
+        profiles: Profiles,
+        width: Int,
+        height: Int,
+        boardSize: Int,
+    ): BoardCalibration? {
         val shortSide = minOf(width, height).toFloat()
-        val xFit = fit(vertical, shortSide, boardSize) ?: return null
-        val yFit = fit(horizontal, shortSide, boardSize) ?: return null
+        val xFit = fit(profiles.vertical, shortSide, boardSize) ?: return null
+        val yFit = fit(profiles.horizontal, shortSide, boardSize) ?: return null
         if (abs(xFit.spacing / yFit.spacing - 1f) > SPACING_RATIO_TOLERANCE) return null
         val boardWidth = (boardSize - 1) * xFit.spacing
         val boardHeight = (boardSize - 1) * yFit.spacing
@@ -134,7 +192,20 @@ object BoardAutoLocator {
         if (bestOrigin < 0f || bestScore < MIN_SCORE_FRACTION) return null
         val fitted = refineByLeastSquares(lines, bestOrigin, spacing, boardSize) ?: return null
         if (fitted.origin < 0f || fitted.origin + (boardSize - 1) * fitted.spacing > size) return null
+        // Every strong detected line inside the board must sit on this lattice. Otherwise the fit
+        // is a sub-grid of a larger board and the board size is wrong.
+        if (!explainsLines(values, lines, fitted, boardSize)) return null
         return fitted
+    }
+
+    private fun explainsLines(values: FloatArray, lines: List<Int>, fit: Fit, boardSize: Int): Boolean {
+        for (line in lines) {
+            if (values[line] < STRONG_LINE) continue
+            val index = ((line - fit.origin) / fit.spacing).roundToInt()
+            if (index < 0 || index >= boardSize) continue
+            if (abs(line - (fit.origin + index * fit.spacing)) > fit.spacing * LATTICE_TOLERANCE) return false
+        }
+        return true
     }
 
     private fun mergePeaks(values: FloatArray, peaks: List<Int>, gap: Float): List<Int> {
@@ -195,7 +266,7 @@ object BoardAutoLocator {
             if (slope <= 0f) return null
             intercept = ((sumP - slope.toDouble() * sumK) / count).toFloat()
         }
-        return Fit(intercept, slope)
+        return Fit(intercept, slope, 0f)
     }
 
     private fun score(values: FloatArray, origin: Float, spacing: Float, boardSize: Int): Float {
@@ -208,7 +279,7 @@ object BoardAutoLocator {
             if (peak > 0f) coverage++
             total += peak
         }
-        if (coverage < boardSize * 2 / 3) return 0f
+        if (coverage < boardSize * COVERAGE_FRACTION) return 0f
         return total / boardSize
     }
 

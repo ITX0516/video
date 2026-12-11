@@ -13,6 +13,23 @@ object BoardGridLocator {
     // An already accurate manual frame barely gains; it must not be nudged by sampling noise.
     private const val MIN_SCORE_GAIN = 0.02f
 
+    /**
+     * Average dark-line evidence along the expected grid. A frame that no longer matches the board
+     * (window moved, board size changed, another app) scores far below a valid one.
+     */
+    fun support(
+        width: Int,
+        height: Int,
+        calibration: BoardCalibration,
+        pixel: (x: Int, y: Int) -> Int,
+    ): Float {
+        require(width > 0 && height > 0) { "Image dimensions must be positive" }
+        val intervals = calibration.boardSize - 1
+        val spacingX = (calibration.right - calibration.left) * width / intervals
+        val spacingY = (calibration.bottom - calibration.top) * height / intervals
+        return gridScore(width, height, calibration, spacingX, spacingY, pixel)
+    }
+
     fun locate(
         width: Int,
         height: Int,

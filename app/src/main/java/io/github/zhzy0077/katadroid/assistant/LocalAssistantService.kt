@@ -75,6 +75,7 @@ internal data class LocalAssistantUiState(
     val whiteStones: Int = 0,
     val unknownStones: Int = 0,
     val visits: Int = 0,
+    val boardSize: Int = 19,
     val error: String? = null,
 )
 
@@ -112,7 +113,10 @@ internal class LocalAssistantService : Service() {
     private var lastCaptureAt = 0L
     private var lastCleanCaptureAt = 0L
     private var lastAutoLocateAt = 0L
-    @Volatile private var autoCalibrateAttempts = 0
+    @Volatile private var needsAutoLocate = false
+    @Volatile private var manualCalibrationRequested = false
+    private var autoLocateFailures = 0
+    private var lowSupportStreak = 0
     @Volatile private var captureInFlight = false
     private var emptyFrameStreak = 0
     @Volatile private var recognitionGeneration = 0L
@@ -187,9 +191,13 @@ internal class LocalAssistantService : Service() {
                 DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, reader.surface, null, captureHandler,
             )
             publishState {
-                it.copy(running = true,
-                    status = if (calibrated) LocalAssistantStatus.RECOGNIZING else LocalAssistantStatus.AUTO_LOCATING)
+                it.copy(running = true, boardSize = AssistantPreferences.boardSize(applicationContext),
+                    status = LocalAssistantStatus.AUTO_LOCATING)
             }
+            // Always verify the saved frame against the screen we are about to watch. Switching
+            // games/apps keeps the old rectangle, which is exactly how recognition used to break.
+            needsAutoLocate = true
+            lastAutoLocateAt = 0L
         } catch (error: Exception) {
             Log.e("KataDroidAssistant", "Unable to start local assistant", error)
             fail(error.message ?: getString(R.string.assistant_start_failed))
@@ -337,7 +345,7 @@ internal class LocalAssistantService : Service() {
             return
         }
         val now = SystemClock.elapsedRealtime()
-        if (!calibrated || autoCalibrateAttempts > 0) {
+        if (needsAutoLocate) {
             if (now - lastAutoLocateAt < AUTO_LOCATE_INTERVAL_MS) {
                 drain(reader)
                 return
@@ -360,10 +368,12 @@ internal class LocalAssistantService : Service() {
         lastCaptureAt = now
         captureInFlight = true
         if (cleanDue) {
-            // Our own markers cover intersections. Briefly hide them so one authoritative frame is clean.
+            // Our own markers and the panel cover intersections. Hide both so one frame is
+            // authoritative; without this the panel's cards are read as stones.
             lastCleanCaptureAt = now
             mainHandler.post {
                 if (::overlayView.isInitialized) overlayView.visibility = View.INVISIBLE
+                if (::controlView.isInitialized) controlView.visibility = View.INVISIBLE
                 captureHandler.postDelayed({
                     captureFrame(reader, useProtection = false, restoreOverlay = true)
                 }, OVERLAY_HIDE_MS)
@@ -386,22 +396,40 @@ internal class LocalAssistantService : Service() {
             image = reader.acquireLatestImage() ?: return
             bitmap = bitmap(image)
             if (autoLocate) {
-                val located = BoardAutoLocator.locate(bitmap, checkNotNull(calibration).boardSize)
+                val located = BoardAutoLocator.locateBest(bitmap, effectiveCalibration().boardSize)
                 mainHandler.post {
                     if (generation != recognitionGeneration || !running || appForeground) return@post
                     applyAutoCalibration(located)
                 }
                 return
             }
+            val support = BoardGridLocator.support(
+                bitmap.width, bitmap.height, effectiveCalibration(),
+            ) { x, y -> bitmap.getPixel(x, y) }
+            if (support < MIN_GRID_SUPPORT) {
+                lowSupportStreak++
+                if (lowSupportStreak >= SUPPORT_FAILURES) {
+                    lowSupportStreak = 0
+                    mainHandler.post {
+                        if (generation == recognitionGeneration && running && !appForeground) {
+                            // The frame no longer matches the saved rectangle. Re-locate instead of
+                            // analyzing a shifted board (the source of wrong stone counts).
+                            needsAutoLocate = true
+                            lastAutoLocateAt = 0L
+                            resetRefinement()
+                            resetRecognition()
+                            publishState { it.copy(status = LocalAssistantStatus.AUTO_LOCATING) }
+                        }
+                    }
+                }
+                return
+            }
+            lowSupportStreak = 0
             val refined = refineGridOnce(bitmap)
             val recognized = BoardRecognizer.recognize(bitmap, refined, quarterTurns)
-                .keepProtected(
-                    if (useProtection) pendingBoard else null,
-                    if (useProtection) displayedCandidates else emptySet(),
-                )
             mainHandler.post {
                 if (generation == recognitionGeneration && running && !appForeground && !calibrating && calibrated) {
-                    processBoard(recognized)
+                    processBoard(recognized, useProtection)
                 }
             }
         } catch (error: Exception) {
@@ -421,25 +449,33 @@ internal class LocalAssistantService : Service() {
 
     private fun applyAutoCalibration(located: BoardCalibration?) {
         if (located != null) {
+            if (located.boardSize != AssistantPreferences.boardSize(this)) {
+                AssistantPreferences.setBoardSize(this, located.boardSize)
+            }
             calibration = located
             refinedCalibration = located
             refineAttemptsLeft = 0
-            autoCalibrateAttempts = 0
+            autoLocateFailures = 0
+            lowSupportStreak = 0
             calibrated = true
+            needsAutoLocate = false
+            manualCalibrationRequested = false
             AssistantPreferences.saveCalibration(this, located, complete = true)
             resetRecognition()
-            publishState { it.copy(status = LocalAssistantStatus.RECOGNIZING, visits = 0, error = null) }
+            publishState {
+                it.copy(status = LocalAssistantStatus.RECOGNIZING, boardSize = located.boardSize,
+                    visits = 0, error = null)
+            }
             return
         }
-        if (!calibrated) {
-            publishState { it.copy(status = LocalAssistantStatus.AUTO_LOCATING) }
+        autoLocateFailures++
+        if (manualCalibrationRequested && autoLocateFailures >= AUTO_CALIBRATE_ATTEMPTS) {
+            manualCalibrationRequested = false
+            enterManualCalibration()
             return
         }
-        if (autoCalibrateAttempts > 0) {
-            autoCalibrateAttempts--
-            if (autoCalibrateAttempts <= 0) enterManualCalibration()
-            else publishState { it.copy(status = LocalAssistantStatus.AUTO_LOCATING) }
-        }
+        // Keep retrying while the board is hidden by a dialog, animation, or transition.
+        publishState { it.copy(status = LocalAssistantStatus.AUTO_LOCATING) }
     }
 
     private fun drain(reader: ImageReader) {

@@ -226,7 +226,9 @@ ComputeContext* NeuralNet::createComputeContext(const std::vector<int>&, Logger*
 void NeuralNet::freeComputeContext(ComputeContext* context) { delete context; }
 ComputeHandle* NeuralNet::createComputeHandle(ComputeContext* context, const LoadedModel*, Logger*,
     int batch, bool exact, bool nhwc, int, int) {
-  if (batch != 1 || !exact || !nhwc) throw std::runtime_error("LiteRT requires exact 19x19 NHWC batch 1");
+  // Smaller boards are padded by KataGo, so the compute handle still uses the
+  // fixed 19x19 NHWC graph.
+  if (batch != 1 || !nhwc) throw std::runtime_error("LiteRT requires 19x19 NHWC batch 1");
   auto handle = std::make_unique<ComputeHandle>();
   handle->bridge = context->bridge;
   if (vm->GetEnv(reinterpret_cast<void**>(&handle->env), JNI_VERSION_1_6) == JNI_EDETACHED) {
@@ -305,8 +307,10 @@ struct Engine {
     ConfigParser config;
     constructingBridge = &bridge;
     try {
+      // The LiteRT graph is fixed at 19x19, but KataGo pads smaller boards into
+      // that input, so 9/13 line positions remain valid without a second model.
       evaluator = std::make_unique<NNEvaluator>(name, path, "", &logger,
-          1, 19, 19, true, true, 12, 8, false, "", enabled_t::False,
+          1, 19, 19, false, true, 12, 8, false, "", enabled_t::False,
           1, std::vector<int>{-1}, "katadroid-nn", false, 0, config);
       constructingBridge = nullptr;
       evaluator->spawnServerThreads();
