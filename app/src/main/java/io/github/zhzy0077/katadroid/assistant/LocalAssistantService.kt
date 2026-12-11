@@ -126,6 +126,7 @@ internal class LocalAssistantService : Service() {
     // their last verified value instead of reading the panel's cream background as white stones.
     @Volatile private var panelBounds: RectF? = null
     @Volatile private var captureInFlight = false
+    @Volatile private var scanIntervalMs = AssistantPreferences.DEFAULT_SCAN_INTERVAL_MS.toLong()
     private var emptyFrameStreak = 0
     @Volatile private var recognitionGeneration = 0L
     @Volatile private var pendingBoard: RecognizedBoard? = null
@@ -154,6 +155,7 @@ internal class LocalAssistantService : Service() {
         )
         scope.launch { controller.state.collect { renderEngine(it) } }
         scope.launch { mutableUiState.collect { renderControls(it) } }
+        scanIntervalMs = AssistantPreferences.scanIntervalMs(this).toLong()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -397,11 +399,11 @@ internal class LocalAssistantService : Service() {
             return
         }
         val candidatesShown = displayedCandidates.isNotEmpty()
-        // Even without candidates the panel can cover crossings, so take a clean authoritative
-        // frame whenever our own window overlaps the board.
+        // Only the opaque panel can hide crossings — candidate markers are compensated through
+        // protectCandidates. Hiding the panel just because markers exist made it blink visibly.
         val cleanDue = now - lastCleanCaptureAt >= CLEAN_CAPTURE_INTERVAL_MS &&
-            (candidatesShown || panelOverlapsBoard(effectiveCalibration()))
-        if (!cleanDue && now - lastCaptureAt < CAPTURE_INTERVAL_MS) {
+            panelOverlapsBoard(effectiveCalibration())
+        if (!cleanDue && now - lastCaptureAt < scanIntervalMs) {
             drain(reader)
             return
         }
@@ -781,6 +783,7 @@ internal class LocalAssistantService : Service() {
             quarterTurns = AssistantPreferences.quarterTurns(this)
             calibrated = AssistantPreferences.calibrated(this)
             calibration = AssistantPreferences.loadCalibration(this, displayWidth, displayHeight)
+            scanIntervalMs = AssistantPreferences.scanIntervalMs(this).toLong()
             resetRefinement()
             resetRecognition()
             // The user switched games/apps; the previous rectangle belongs to the old board.
@@ -846,7 +849,6 @@ internal class LocalAssistantService : Service() {
     companion object {
         private const val CHANNEL_ID = "local_assistant"
         private const val NOTIFICATION_ID = 42
-        private const val CAPTURE_INTERVAL_MS = 350L
         private const val CLEAN_CAPTURE_INTERVAL_MS = 1500L
         private const val OVERLAY_HIDE_MS = 100L
         private const val AUTO_LOCATE_INTERVAL_MS = 900L

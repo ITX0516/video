@@ -13,6 +13,7 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
@@ -24,6 +25,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.zhzy0077.katadroid.R
+import io.github.zhzy0077.katadroid.assistant.AssistantPreferences
 import io.github.zhzy0077.katadroid.engine.GoRules
 import io.github.zhzy0077.katadroid.engine.MAX_VISITS
 import io.github.zhzy0077.katadroid.engine.validKomi
@@ -45,6 +47,7 @@ fun SettingsScreen(
     onBack: () -> Unit, onDiagnostics: () -> Unit, onEngines: () -> Unit, onAssistant: () -> Unit,
 ) {
     val resources = LocalResources.current
+    val context = LocalContext.current
     val focus = LocalFocusManager.current
     var draftRule by rememberSaveable(rules) { mutableStateOf(rules) }
     var draftKomi by rememberSaveable(komi) { mutableStateOf(komi.toString()) }
@@ -54,6 +57,10 @@ fun SettingsScreen(
     var autoWhite by rememberSaveable(settings.autoWhite) { mutableStateOf(settings.autoWhite) }
     var coordinates by rememberSaveable(settings.coordinates) { mutableStateOf(settings.coordinates) }
     var candidates by rememberSaveable(settings.candidates) { mutableStateOf(settings.candidates) }
+    // Assistant capture cadence lives in its own store and applies without the Apply button.
+    var scanInterval by rememberSaveable {
+        mutableStateOf(AssistantPreferences.scanIntervalMs(context).toString())
+    }
     val parsedKomi = draftKomi.toFloatOrNull()?.takeIf(::validKomi)
     val parsedVisits = draftVisits.toIntOrNull()?.takeIf { it in 1..MAX_VISITS }
     val parsedOffset = draftOffset.toIntOrNull()?.takeIf { it in 0..300 }
@@ -111,6 +118,16 @@ fun SettingsScreen(
             SettingsCard {
                 SectionTitle(resources.getString(R.string.assistant_title))
                 SettingsLink(resources.getString(R.string.assistant_local_title), resources.getString(R.string.assistant_entry_hint), "open-assistant", onAssistant)
+                HorizontalDivider(color = GoColors.Outline)
+                IntegerSetting(resources.getString(R.string.assistant_scan_interval), "ms", scanInterval,
+                    AssistantPreferences.MIN_SCAN_INTERVAL_MS..AssistantPreferences.MAX_SCAN_INTERVAL_MS,
+                    listOf(200, 350, 500, 800), "assistant-scan-interval") {
+                    scanInterval = it
+                    it.toIntOrNull()
+                        ?.takeIf { value -> value in AssistantPreferences.MIN_SCAN_INTERVAL_MS..AssistantPreferences.MAX_SCAN_INTERVAL_MS }
+                        ?.let { value -> AssistantPreferences.setScanIntervalMs(context, value) }
+                }
+                Hint(resources.getString(R.string.assistant_scan_interval_hint))
             }
             Hint(resources.getString(R.string.visits_hint))
         }

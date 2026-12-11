@@ -237,6 +237,8 @@
     <string name="assistant_title">悬浮分析</string>
     <string name="assistant_local_title">本机棋盘助手</string>
     <string name="assistant_entry_hint">把 KataGo 候选点投影到其他围棋 App 的棋盘上</string>
+    <string name="assistant_scan_interval">识别间隔</string>
+    <string name="assistant_scan_interval_hint">两次截屏识别的间隔。越小落子响应越快，越大越省电。修改后立即生效。</string>
     <string name="assistant_description">从屏幕识别校准后的 9、13 或 19 路棋盘并自动微调网格，在本机分析稳定局面，再把确认安全的 A / B / C 候选点投影回原棋盘。</string>
     <string name="assistant_privacy">屏幕画面仅在内存中处理，不保存、不上传，也不使用网络。</string>
     <string name="assistant_manual_only">仅手动落子：不使用无障碍服务、自动点击、在线账号或云端服务。</string>
