@@ -14,9 +14,10 @@ internal object AssistantPreferences {
     private const val QUARTER_TURNS = "quarter_turns"
     private const val BOARD_SIZE = "board_size"
     private const val SCAN_INTERVAL_MS = "scan_interval_ms"
+    private const val PANEL_RECAPTURE = "panel_recapture"
 
     const val DEFAULT_SCAN_INTERVAL_MS = 350
-    const val MIN_SCAN_INTERVAL_MS = 150
+    const val MIN_SCAN_INTERVAL_MS = 100
     const val MAX_SCAN_INTERVAL_MS = 2000
 
     private fun preferences(context: Context) = context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
@@ -74,5 +75,12 @@ internal object AssistantPreferences {
         preferences(context).edit {
             putInt(SCAN_INTERVAL_MS, value.coerceIn(MIN_SCAN_INTERVAL_MS, MAX_SCAN_INTERVAL_MS))
         }
+    }
+
+    /** Refresh crossings hidden by our own panel by briefly hiding it. On by default. */
+    fun panelRecapture(context: Context) = preferences(context).getBoolean(PANEL_RECAPTURE, true)
+
+    fun setPanelRecapture(context: Context, enabled: Boolean) {
+        preferences(context).edit { putBoolean(PANEL_RECAPTURE, enabled) }
     }
 }

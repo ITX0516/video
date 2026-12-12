@@ -61,6 +61,9 @@ fun SettingsScreen(
     var scanInterval by rememberSaveable {
         mutableStateOf(AssistantPreferences.scanIntervalMs(context).toString())
     }
+    var panelRecapture by rememberSaveable {
+        mutableStateOf(AssistantPreferences.panelRecapture(context))
+    }
     val parsedKomi = draftKomi.toFloatOrNull()?.takeIf(::validKomi)
     val parsedVisits = draftVisits.toIntOrNull()?.takeIf { it in 1..MAX_VISITS }
     val parsedOffset = draftOffset.toIntOrNull()?.takeIf { it in 0..300 }
@@ -128,6 +131,12 @@ fun SettingsScreen(
                         ?.let { value -> AssistantPreferences.setScanIntervalMs(context, value) }
                 }
                 Hint(resources.getString(R.string.assistant_scan_interval_hint))
+                HorizontalDivider(color = GoColors.Outline)
+                ToggleRow(resources.getString(R.string.assistant_panel_recapture),
+                    resources.getString(R.string.assistant_panel_recapture_hint), panelRecapture, {
+                        panelRecapture = it
+                        AssistantPreferences.setPanelRecapture(context, it)
+                    }, "assistant-panel-recapture")
             }
             Hint(resources.getString(R.string.visits_hint))
         }

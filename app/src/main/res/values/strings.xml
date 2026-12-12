@@ -239,6 +239,8 @@
     <string name="assistant_entry_hint">Project KataGo candidates over another Go app</string>
     <string name="assistant_scan_interval">Scan interval</string>
     <string name="assistant_scan_interval_hint">Delay between screen scans. Lower reacts faster to moves, higher uses less power. Applies immediately.</string>
+    <string name="assistant_panel_recapture">Re-read under the panel</string>
+    <string name="assistant_panel_recapture_hint">When the control panel covers the board, briefly hide it to refresh hidden points. Turn off to avoid the short blink; covered points then keep their last verified value.</string>
     <string name="assistant_description">Recognize a calibrated 9×9, 13×13 or 19×19 board from the screen, refine its grid automatically, analyze stable positions locally and project safe A / B / C candidates back onto the original board.</string>
     <string name="assistant_privacy">Screen frames are processed in memory only. They are never saved or uploaded, and no network connection is used.</string>
     <string name="assistant_manual_only">Manual moves only: no accessibility service, automatic clicking, online account or cloud service.</string>

@@ -127,6 +127,7 @@ internal class LocalAssistantService : Service() {
     @Volatile private var panelBounds: RectF? = null
     @Volatile private var captureInFlight = false
     @Volatile private var scanIntervalMs = AssistantPreferences.DEFAULT_SCAN_INTERVAL_MS.toLong()
+    @Volatile private var panelRecapture = true
     private var emptyFrameStreak = 0
     @Volatile private var recognitionGeneration = 0L
     @Volatile private var pendingBoard: RecognizedBoard? = null
@@ -156,6 +157,7 @@ internal class LocalAssistantService : Service() {
         scope.launch { controller.state.collect { renderEngine(it) } }
         scope.launch { mutableUiState.collect { renderControls(it) } }
         scanIntervalMs = AssistantPreferences.scanIntervalMs(this).toLong()
+        panelRecapture = AssistantPreferences.panelRecapture(this)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -401,7 +403,7 @@ internal class LocalAssistantService : Service() {
         val candidatesShown = displayedCandidates.isNotEmpty()
         // Only the opaque panel can hide crossings — candidate markers are compensated through
         // protectCandidates. Hiding the panel just because markers exist made it blink visibly.
-        val cleanDue = now - lastCleanCaptureAt >= CLEAN_CAPTURE_INTERVAL_MS &&
+        val cleanDue = panelRecapture && now - lastCleanCaptureAt >= CLEAN_CAPTURE_INTERVAL_MS &&
             panelOverlapsBoard(effectiveCalibration())
         if (!cleanDue && now - lastCaptureAt < scanIntervalMs) {
             drain(reader)
@@ -784,6 +786,7 @@ internal class LocalAssistantService : Service() {
             calibrated = AssistantPreferences.calibrated(this)
             calibration = AssistantPreferences.loadCalibration(this, displayWidth, displayHeight)
             scanIntervalMs = AssistantPreferences.scanIntervalMs(this).toLong()
+            panelRecapture = AssistantPreferences.panelRecapture(this)
             resetRefinement()
             resetRecognition()
             // The user switched games/apps; the previous rectangle belongs to the old board.
