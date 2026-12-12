@@ -242,6 +242,13 @@
     <string name="assistant_scan_interval_hint">Delay between screen scans. 100–150 ms reacts almost in real time; higher values use less power. Applies immediately.</string>
     <string name="assistant_panel_recapture">Re-read under the panel</string>
     <string name="assistant_panel_recapture_hint">When the control panel covers the board, briefly hide it to refresh hidden points. Turn off to avoid the short blink; covered points then keep their last verified value.</string>
+    <string name="assistant_hint_title">Move hints</string>
+    <string name="assistant_hint_full">Full</string>
+    <string name="assistant_hint_full_desc">Show A/B/C candidates with win-rate colours while the search runs.</string>
+    <string name="assistant_hint_area">Area only</string>
+    <string name="assistant_hint_area_desc">After the board updates, show a translucent ring around the best area once analysis finishes — never the exact point, so you still find the move yourself.</string>
+    <string name="assistant_hint_off">Off</string>
+    <string name="assistant_hint_off_desc">Project nothing onto the board; the control panel still shows the win rate.</string>
     <string name="assistant_description">Recognize a calibrated 9×9, 13×13 or 19×19 board from the screen, refine its grid automatically, analyze stable positions locally and project safe A / B / C candidates back onto the original board.</string>
     <string name="assistant_privacy">Screen frames are processed in memory only. They are never saved or uploaded, and no network connection is used.</string>
     <string name="assistant_manual_only">Manual moves only: no accessibility service, automatic clicking, online account or cloud service.</string>

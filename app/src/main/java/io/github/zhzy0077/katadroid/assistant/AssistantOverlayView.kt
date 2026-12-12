@@ -22,6 +22,7 @@ internal class AssistantOverlayView(context: Context) : View(context) {
     private var analysis: PositionAnalysis? = null
     private var board: RecognizedBoard? = null
     private var showCandidates = true
+    private var hintMode = AssistantHintMode.FULL
     private var calibrating = false
     private var draggedCorner = -1
     var onCalibrationChanged: ((BoardCalibration) -> Unit)? = null
@@ -46,12 +47,14 @@ internal class AssistantOverlayView(context: Context) : View(context) {
         board: RecognizedBoard?,
         analysis: PositionAnalysis?,
         showCandidates: Boolean,
+        hintMode: AssistantHintMode = AssistantHintMode.FULL,
     ) {
         this.calibration = calibration
         this.quarterTurns = quarterTurns
         this.board = board
         this.analysis = analysis
         this.showCandidates = showCandidates
+        this.hintMode = hintMode
         invalidate()
     }
 
@@ -65,7 +68,40 @@ internal class AssistantOverlayView(context: Context) : View(context) {
         super.onDraw(canvas)
         if (width <= 0 || height <= 0) return
         if (calibrating) drawCalibration(canvas)
-        else if (showCandidates) drawCandidates(canvas)
+        else if (showCandidates) when (hintMode) {
+            AssistantHintMode.FULL -> drawCandidates(canvas)
+            AssistantHintMode.AREA -> drawAreaHint(canvas)
+            AssistantHintMode.OFF -> Unit
+        }
+    }
+
+    /**
+     * A translucent ring around the best move without an exact marker, so the player still has to
+     * find the precise intersection. The tint is saturated on purpose: the recogniser treats a
+     * saturated patch as an empty board crossing, so the hint cannot be misread as a stone.
+     */
+    private fun drawAreaHint(canvas: Canvas) {
+        val recognized = board ?: return
+        val result = recognized.filterUnsafeCandidates(analysis ?: return)
+        val best = result.candidates.firstOrNull() ?: return
+        if (best.move !in recognized.colors.indices) return
+        val intervals = calibration.boardSize - 1
+        val spacing = min(
+            (calibration.right - calibration.left) * width / intervals,
+            (calibration.bottom - calibration.top) * height / intervals,
+        )
+        val point = calibration.point(best.move, width, height, quarterTurns)
+        val radius = (spacing * 1.5f).coerceIn(dp(34f), dp(98f))
+        markerPaint.style = Paint.Style.FILL
+        markerPaint.color = Color.argb(54, 40, 196, 116)
+        canvas.drawCircle(point.x, point.y, radius, markerPaint)
+        outlinePaint.style = Paint.Style.STROKE
+        outlinePaint.color = Color.argb(215, 40, 196, 116)
+        outlinePaint.strokeWidth = 3f
+        canvas.drawCircle(point.x, point.y, radius, outlinePaint)
+        outlinePaint.color = Color.argb(120, 40, 196, 116)
+        outlinePaint.strokeWidth = 1.5f
+        canvas.drawCircle(point.x, point.y, radius * 1.18f, outlinePaint)
     }
 
     private fun drawCandidates(canvas: Canvas) {
@@ -162,4 +198,6 @@ internal class AssistantOverlayView(context: Context) : View(context) {
         }
         invalidate()
     }
+
+    private fun dp(value: Float) = value * resources.displayMetrics.density
 }

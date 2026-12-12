@@ -1,7 +1,23 @@
 package io.github.zhzy0077.katadroid.assistant
 
 import android.content.Context
+import androidx.annotation.StringRes
 import androidx.core.content.edit
+import io.github.zhzy0077.katadroid.R
+
+/** How the assistant projects AI guidance onto the recognised board. */
+internal enum class AssistantHintMode(
+    @param:StringRes val labelRes: Int,
+    @param:StringRes val descriptionRes: Int,
+) {
+    FULL(R.string.assistant_hint_full, R.string.assistant_hint_full_desc),
+    AREA(R.string.assistant_hint_area, R.string.assistant_hint_area_desc),
+    OFF(R.string.assistant_hint_off, R.string.assistant_hint_off_desc);
+
+    companion object {
+        fun fromName(name: String?) = entries.firstOrNull { it.name == name } ?: FULL
+    }
+}
 
 internal object AssistantPreferences {
     private const val FILE = "local_assistant"
@@ -15,6 +31,7 @@ internal object AssistantPreferences {
     private const val BOARD_SIZE = "board_size"
     private const val SCAN_INTERVAL_MS = "scan_interval_ms"
     private const val PANEL_RECAPTURE = "panel_recapture"
+    private const val HINT_MODE = "hint_mode"
 
     const val DEFAULT_SCAN_INTERVAL_MS = 350
     const val MIN_SCAN_INTERVAL_MS = 100
@@ -82,5 +99,12 @@ internal object AssistantPreferences {
 
     fun setPanelRecapture(context: Context, enabled: Boolean) {
         preferences(context).edit { putBoolean(PANEL_RECAPTURE, enabled) }
+    }
+
+    fun hintMode(context: Context): AssistantHintMode =
+        AssistantHintMode.fromName(preferences(context).getString(HINT_MODE, null))
+
+    fun setHintMode(context: Context, mode: AssistantHintMode) {
+        preferences(context).edit { putString(HINT_MODE, mode.name) }
     }
 }

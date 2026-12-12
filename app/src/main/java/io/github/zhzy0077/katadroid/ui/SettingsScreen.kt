@@ -25,6 +25,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.zhzy0077.katadroid.R
+import io.github.zhzy0077.katadroid.assistant.AssistantHintMode
 import io.github.zhzy0077.katadroid.assistant.AssistantPreferences
 import io.github.zhzy0077.katadroid.engine.GoRules
 import io.github.zhzy0077.katadroid.engine.MAX_VISITS
@@ -63,6 +64,9 @@ fun SettingsScreen(
     }
     var panelRecapture by rememberSaveable {
         mutableStateOf(AssistantPreferences.panelRecapture(context))
+    }
+    var hintMode by rememberSaveable {
+        mutableStateOf(AssistantPreferences.hintMode(context))
     }
     val parsedKomi = draftKomi.toFloatOrNull()?.takeIf(::validKomi)
     val parsedVisits = draftVisits.toIntOrNull()?.takeIf { it in 1..MAX_VISITS }
@@ -137,6 +141,18 @@ fun SettingsScreen(
                         panelRecapture = it
                         AssistantPreferences.setPanelRecapture(context, it)
                     }, "assistant-panel-recapture")
+                HorizontalDivider(color = GoColors.Outline)
+                Text(resources.getString(R.string.assistant_hint_title), fontSize = 15.sp, color = GoColors.Ink)
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    AssistantHintMode.entries.forEach { option ->
+                        FilterChip(selected = hintMode == option, onClick = {
+                            hintMode = option
+                            AssistantPreferences.setHintMode(context, option)
+                        }, label = { Text(resources.getString(option.labelRes), fontSize = 12.sp) },
+                            modifier = Modifier.testTag("assistant-hint-${option.name}"))
+                    }
+                }
+                Hint(resources.getString(hintMode.descriptionRes))
             }
             Hint(resources.getString(R.string.visits_hint))
         }

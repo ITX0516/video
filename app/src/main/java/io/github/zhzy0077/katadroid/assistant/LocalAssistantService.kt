@@ -111,6 +111,7 @@ internal class LocalAssistantService : Service() {
     @Volatile private var refinedCalibration: BoardCalibration? = null
     @Volatile private var refineAttemptsLeft = 0
     @Volatile private var displayedCandidates: Set<Int> = emptySet()
+    @Volatile private var hintMode = AssistantHintMode.FULL
     @Volatile private var quarterTurns = 0
     private var lastCaptureAt = 0L
     private var lastCleanCaptureAt = 0L
@@ -159,6 +160,7 @@ internal class LocalAssistantService : Service() {
         scope.launch { mutableUiState.collect { renderControls(it) } }
         scanIntervalMs = AssistantPreferences.scanIntervalMs(this).toLong()
         panelRecapture = AssistantPreferences.panelRecapture(this)
+        hintMode = AssistantPreferences.hintMode(this)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -599,13 +601,14 @@ internal class LocalAssistantService : Service() {
         pendingBoard = board
         val result = currentAnalysis?.takeIf { unchanged && it.position == currentPosition }
         val safeResult = result?.let { board.filterUnsafeCandidates(it) }
-        displayedCandidates = if (AppPreferences.load(this).candidates && safeResult != null) {
+        val showCandidates = AppPreferences.load(this).candidates
+        // Only the full mode paints move markers; the area ring and "off" do not cover crossings.
+        displayedCandidates = if (showCandidates && hintMode == AssistantHintMode.FULL && safeResult != null) {
             safeResult.candidates.map { it.move }.filter { it in board.colors.indices }.toSet()
         } else {
             emptySet()
         }
-        overlayView.update(effectiveCalibration(), quarterTurns, board, result,
-            AppPreferences.load(this).candidates)
+        overlayView.update(effectiveCalibration(), quarterTurns, board, result, showCandidates, hintMode)
         previewView.update(board, result, quarterTurns)
         if (!unchanged) {
             currentPosition = null
@@ -702,22 +705,29 @@ internal class LocalAssistantService : Service() {
     private fun renderEngine(state: EngineUiState) {
         if (!::overlayView.isInitialized) return
         val position = currentPosition
+        val mode = hintMode
         val result = position?.let { target ->
-            state.liveAnalysis?.takeIf { it.position == target }
-                ?: state.completedAnalysis?.takeIf { it.position == target }
-                ?: state.analyses[target.key]
+            if (mode == AssistantHintMode.AREA) {
+                // Wait for a finished analysis so the ring appears once, on a settled best move,
+                // instead of popping up and wandering while the search is still streaming.
+                state.completedAnalysis?.takeIf { it.position == target }
+            } else {
+                state.liveAnalysis?.takeIf { it.position == target }
+                    ?: state.completedAnalysis?.takeIf { it.position == target }
+                    ?: state.analyses[target.key]
+            }
         }
         val showCandidates = AppPreferences.load(this).candidates
         currentAnalysis = result
         val safeResult = result?.let { analysis ->
             pendingBoard?.filterUnsafeCandidates(analysis) ?: analysis
         }
-        displayedCandidates = if (showCandidates && safeResult != null) {
+        displayedCandidates = if (showCandidates && mode == AssistantHintMode.FULL && safeResult != null) {
             safeResult.candidates.map { it.move }.filter { it in 0 until (position?.pass ?: 0) }.toSet()
         } else {
             emptySet()
         }
-        overlayView.update(effectiveCalibration(), quarterTurns, pendingBoard, result, showCandidates)
+        overlayView.update(effectiveCalibration(), quarterTurns, pendingBoard, result, showCandidates, mode)
         previewView.update(pendingBoard, result, quarterTurns)
         when {
             appForeground -> publishState { it.copy(status = LocalAssistantStatus.PAUSED) }
@@ -799,6 +809,7 @@ internal class LocalAssistantService : Service() {
             calibration = AssistantPreferences.loadCalibration(this, displayWidth, displayHeight)
             scanIntervalMs = AssistantPreferences.scanIntervalMs(this).toLong()
             panelRecapture = AssistantPreferences.panelRecapture(this)
+            hintMode = AssistantPreferences.hintMode(this)
             resetRefinement()
             resetRecognition()
             // The user switched games/apps; the previous rectangle belongs to the old board.
