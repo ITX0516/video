@@ -176,6 +176,7 @@
     <string name="tree_current"> 当前</string>
     <string name="tree_minimap">整棵棋谱树缩略图，方框标示当前视野</string>
     <string name="backend_hint">自动模式先尝试可用的 NPU 运行时，再使用 CPU。手选 CPU、GPU 或 NPU 时会报告后端错误。GPU 使用 FP32 并检查 CPU 数值参考。</string>
+    <string name="backend_npu_missing_plugins">当前安装包没有打包 NPU 插件，所以不能选择 NPU。NPU 需要把高通或联发科的 LiteRT 插件打进 APK；正式版 APK 已包含。</string>
     <string name="previous_speed">上次 %1$s visits/s · %2$d × %3$d · %4$s</string>
     <string name="model_weights">当前权重：%1$s</string>
     <string name="benchmark_visits_hint">每局面 %1$d visits，共 %2$d；不改变棋局搜索预算。</string>
@@ -238,7 +239,7 @@
     <string name="assistant_local_title">本机棋盘助手</string>
     <string name="assistant_entry_hint">把 KataGo 候选点投影到其他围棋 App 的棋盘上</string>
     <string name="assistant_scan_interval">识别间隔</string>
-    <string name="assistant_scan_interval_hint">两次截屏识别的间隔。越小落子响应越快，越大越省电。修改后立即生效。</string>
+    <string name="assistant_scan_interval_hint">两次截屏识别的间隔。100–150 ms 接近实时，数值越大越省电。修改后立即生效。</string>
     <string name="assistant_panel_recapture">面板遮挡时补读</string>
     <string name="assistant_panel_recapture_hint">面板压住棋盘时短暂隐藏面板，刷新被挡住的交叉点。关闭后不再闪烁，但被挡住的点会沿用上一次确认的值。</string>
     <string name="assistant_description">从屏幕识别校准后的 9、13 或 19 路棋盘并自动微调网格，在本机分析稳定局面，再把确认安全的 A / B / C 候选点投影回原棋盘。</string>

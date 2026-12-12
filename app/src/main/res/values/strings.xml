@@ -176,6 +176,7 @@
     <string name="tree_current">Current</string>
     <string name="tree_minimap">Game tree overview; the box shows the visible area</string>
     <string name="backend_hint">Auto tries the available NPU runtime, then CPU. Manual CPU, GPU and NPU modes report backend failures. GPU uses FP32 and checks CPU references.</string>
+    <string name="backend_npu_missing_plugins">This build does not package an NPU plugin, so NPU cannot be selected. NPU needs the Qualcomm or MediaTek LiteRT plugins inside the APK; release APKs include them.</string>
     <string name="previous_speed">Last: %1$s visits/s · %2$d × %3$d · %4$s</string>
     <string name="model_weights">Weights: %1$s</string>
     <string name="benchmark_visits_hint">%1$d visits per position, %2$d total. The game’s search budget is unchanged.</string>
@@ -238,7 +239,7 @@
     <string name="assistant_local_title">On-device board assistant</string>
     <string name="assistant_entry_hint">Project KataGo candidates over another Go app</string>
     <string name="assistant_scan_interval">Scan interval</string>
-    <string name="assistant_scan_interval_hint">Delay between screen scans. Lower reacts faster to moves, higher uses less power. Applies immediately.</string>
+    <string name="assistant_scan_interval_hint">Delay between screen scans. 100–150 ms reacts almost in real time; higher values use less power. Applies immediately.</string>
     <string name="assistant_panel_recapture">Re-read under the panel</string>
     <string name="assistant_panel_recapture_hint">When the control panel covers the board, briefly hide it to refresh hidden points. Turn off to avoid the short blink; covered points then keep their last verified value.</string>
     <string name="assistant_description">Recognize a calibrated 9×9, 13×13 or 19×19 board from the screen, refine its grid automatically, analyze stable positions locally and project safe A / B / C candidates back onto the original board.</string>

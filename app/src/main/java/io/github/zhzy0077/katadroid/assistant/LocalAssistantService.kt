@@ -119,6 +119,7 @@ internal class LocalAssistantService : Service() {
     @Volatile private var manualCalibrationRequested = false
     private var autoLocateFailures = 0
     private var lowSupportStreak = 0
+    private var lastRealignAt = 0L
     // Only a frame confirmed in this session (auto-detected or finished by hand) may be used as a
     // fallback; a rectangle saved by an older session belongs to a board we cannot vouch for.
     @Volatile private var calibratedThisSession = false
@@ -453,28 +454,22 @@ internal class LocalAssistantService : Service() {
                 }
                 return
             }
+            val calibrationNow = effectiveCalibration()
             val support = BoardGridLocator.support(
-                bitmap.width, bitmap.height, effectiveCalibration(),
+                bitmap.width, bitmap.height, calibrationNow,
             ) { x, y -> bitmap.getPixel(x, y) }
             if (support < MIN_GRID_SUPPORT) {
                 lowSupportStreak++
+                // Stones hide the grid lines they sit on, so weak evidence is normal on a full
+                // board. Nudge the frame instead of dropping frames: dropping them stalled
+                // recognition exactly when the board was busiest and forced a manual calibration.
                 if (lowSupportStreak >= SUPPORT_FAILURES) {
                     lowSupportStreak = 0
-                    mainHandler.post {
-                        if (generation == recognitionGeneration && running && !appForeground) {
-                            // The frame no longer matches the saved rectangle. Re-locate instead of
-                            // analyzing a shifted board (the source of wrong stone counts).
-                            needsAutoLocate = true
-                            lastAutoLocateAt = 0L
-                            resetRefinement()
-                            resetRecognition()
-                            publishState { it.copy(status = LocalAssistantStatus.AUTO_LOCATING) }
-                        }
-                    }
+                    realignGrid(bitmap, calibrationNow)
                 }
-                return
+            } else {
+                lowSupportStreak = 0
             }
-            lowSupportStreak = 0
             val refined = refineGridOnce(bitmap)
             val recognized = BoardRecognizer.recognize(bitmap, refined, quarterTurns)
             mainHandler.post {
@@ -560,9 +555,26 @@ internal class LocalAssistantService : Service() {
 
     private fun effectiveCalibration(): BoardCalibration = refinedCalibration ?: checkNotNull(calibration)
 
+    /**
+     * One throttled nudge attempt when the grid evidence is weak. Recognition keeps running with
+     * the current frame meanwhile, so a busy board cannot block updates.
+     */
+    private fun realignGrid(bitmap: Bitmap, current: BoardCalibration) {
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastRealignAt < REALIGN_INTERVAL_MS) return
+        lastRealignAt = now
+        val located = BoardGridLocator.locate(bitmap.width, bitmap.height, current) { x, y ->
+            bitmap.getPixel(x, y)
+        } ?: return
+        refinedCalibration = located
+        // Keep the accepted nudge; the one-shot refinement pass would otherwise move it back.
+        refineAttemptsLeft = 0
+    }
+
     private fun resetRefinement() {
         refinedCalibration = null
         refineAttemptsLeft = REFINE_ATTEMPTS
+        lastRealignAt = 0L
     }
 
     private fun processBoard(
@@ -863,6 +875,7 @@ internal class LocalAssistantService : Service() {
         // board drops to nearly zero because its samples sit between grid lines.
         private const val MIN_GRID_SUPPORT = 0.06f
         private const val SUPPORT_FAILURES = 3
+        private const val REALIGN_INTERVAL_MS = 2000L
         private const val AUTO_CALIBRATE_ATTEMPTS = 3
         private const val REFINE_ATTEMPTS = 3
         private const val EXTRA_RESULT_CODE = "result_code"

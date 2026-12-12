@@ -110,6 +110,7 @@ fun EngineScreen(
                     }
                 }
                 Hint(resources.getString(R.string.backend_hint))
+                if (!supportsNpu) Hint(resources.getString(R.string.backend_npu_missing_plugins))
             }
             SettingsCard {
                 SectionTitle(resources.getString(R.string.search_benchmark))

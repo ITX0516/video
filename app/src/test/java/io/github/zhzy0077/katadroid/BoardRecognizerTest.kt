@@ -299,6 +299,19 @@ class BoardRecognizerTest {
     }
 
     @Test
+    fun gridSupportSurvivesADenseBoard() {
+        val size = 400
+        val calibration = BoardCalibration(0.1f, 0.1f, 0.9f, 0.9f)
+        // Stones cover the lines they sit on, which used to collapse the evidence on a full board.
+        val stones = (0 until 361).filter { it % 3 != 0 }.associateWith { move ->
+            if (move % 2 == 0) rgb(35, 30, 25) else rgb(238, 236, 228)
+        }
+        val aligned = BoardGridLocator.support(size, size, calibration,
+            woodBoardPixel(size, calibration, 0, stones, stoneRadius = 0.46f))
+        assertTrue("Dense aligned support $aligned", aligned >= 0.08f)
+    }
+
+    @Test
     fun uniformWhiteOrPaleBackgroundDoesNotInventWhiteStones() {
         val width = 320
         val height = 240
@@ -319,6 +332,7 @@ class BoardRecognizerTest {
         calibration: BoardCalibration,
         quarterTurns: Int,
         stones: Map<Int, Int>,
+        stoneRadius: Float = 0.40f,
     ): (Int, Int) -> Int {
         val wood = rgb(196, 150, 85)
         val grid = rgb(85, 64, 35)
@@ -329,7 +343,7 @@ class BoardRecognizerTest {
         val boardSize = calibration.boardSize
         val intervals = boardSize - 1
         val spacing = (right - left) / intervals
-        val stoneRadiusSquared = (spacing * 0.40f) * (spacing * 0.40f)
+        val stoneRadiusSquared = (spacing * stoneRadius) * (spacing * stoneRadius)
         val stonePixels = stones.map { (move, color) ->
             val center = calibration.point(move, size, size, quarterTurns)
             Triple(center.x, center.y, color)

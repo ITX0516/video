@@ -124,7 +124,7 @@ fun SettingsScreen(
                 HorizontalDivider(color = GoColors.Outline)
                 IntegerSetting(resources.getString(R.string.assistant_scan_interval), "ms", scanInterval,
                     AssistantPreferences.MIN_SCAN_INTERVAL_MS..AssistantPreferences.MAX_SCAN_INTERVAL_MS,
-                    listOf(200, 350, 500, 800), "assistant-scan-interval") {
+                    listOf(100, 150, 350, 800), "assistant-scan-interval") {
                     scanInterval = it
                     it.toIntOrNull()
                         ?.takeIf { value -> value in AssistantPreferences.MIN_SCAN_INTERVAL_MS..AssistantPreferences.MAX_SCAN_INTERVAL_MS }

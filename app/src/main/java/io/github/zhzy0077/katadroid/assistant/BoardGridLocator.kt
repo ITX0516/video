@@ -166,7 +166,13 @@ object BoardGridLocator {
             evidence[index] = ((off - on) / max(45f, off)).coerceIn(-0.5f, 1f)
         }
         evidence.sort()
-        return evidence[evidence.size / 2]
+        // A stone hides the line under it, so a full board pushes the median to zero even when the
+        // frame is perfectly aligned. The brightest quarter still comes from the segments between
+        // stones; a frame that no longer matches the board has none of them.
+        val usable = evidence.size / 4
+        var total = 0f
+        for (index in evidence.size - usable until evidence.size) total += evidence[index]
+        return (total / usable).coerceAtLeast(0f)
     }
 
     private fun luminanceAt(
