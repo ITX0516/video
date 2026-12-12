@@ -94,6 +94,45 @@ data class RecognizedBoard(val colors: List<Int>, val boardSize: Int = 19) {
     }
 }
 
+/** A move inferred by diffing two consecutive recognised boards. [move] is null when the colour
+ *  changed but the exact intersection could not be isolated (e.g. a recognition correction). */
+internal data class DetectedMove(val player: Int, val move: Int?)
+
+/**
+ * Diff two consecutive frames to infer the move just played. Only changes that look like a single
+ * stone being placed (optionally removing captured stones) count; anything else — a board reset, a
+ * recognition correction, several stones appearing at once — returns null so the history is not
+ * polluted by noise.
+ */
+internal fun detectMove(previous: RecognizedBoard, current: RecognizedBoard): DetectedMove? {
+    if (previous.boardSize != current.boardSize) return null
+    var addedBlack = 0
+    var addedWhite = 0
+    var blackPoint = -1
+    var whitePoint = -1
+    for (i in current.colors.indices) {
+        if (previous.colors[i] == 0) when (current.colors[i]) {
+            1 -> { addedBlack++; blackPoint = i }
+            2 -> { addedWhite++; whitePoint = i }
+        }
+    }
+    return when {
+        addedBlack == 1 && addedWhite == 0 -> DetectedMove(1, blackPoint)
+        addedWhite == 1 && addedBlack == 0 -> DetectedMove(2, whitePoint)
+        addedBlack > 1 && addedWhite == 0 -> DetectedMove(1, null)
+        addedWhite > 1 && addedBlack == 0 -> DetectedMove(2, null)
+        else -> null
+    }
+}
+
+/** Win-rate swing from the mover's perspective: positive means the move helped the player. */
+internal fun winrateDelta(player: Int, before: Float?, after: Float?): Float? {
+    require(player in 1..2)
+    if (before == null || after == null || !before.isFinite() || !after.isFinite()) return null
+    val raw = after - before
+    return if (player == 1) raw else -raw
+}
+
 object BoardRecognizer {
     fun recognize(
         bitmap: Bitmap,

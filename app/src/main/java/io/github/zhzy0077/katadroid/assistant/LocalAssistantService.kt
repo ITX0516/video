@@ -31,6 +31,7 @@ import android.view.View
 import android.view.WindowManager
 import android.widget.Button
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 import androidx.annotation.StringRes
 import io.github.zhzy0077.katadroid.MainActivity
@@ -70,6 +71,12 @@ internal enum class LocalAssistantStatus(@param:StringRes val labelRes: Int) {
     ERROR(R.string.assistant_status_error),
 }
 
+internal data class MoveHistoryEntry(
+    val moveNumber: Int,
+    val player: Int,
+    val delta: Float?,
+)
+
 internal data class LocalAssistantUiState(
     val running: Boolean = false,
     val status: LocalAssistantStatus = LocalAssistantStatus.STOPPED,
@@ -79,6 +86,7 @@ internal data class LocalAssistantUiState(
     val visits: Int = 0,
     val boardSize: Int = 19,
     val error: String? = null,
+    val moveHistory: List<MoveHistoryEntry> = emptyList(),
 )
 
 /** MediaProjection and all recognition stay in this process; no frames are persisted or sent elsewhere. */
@@ -96,6 +104,26 @@ internal class LocalAssistantService : Service() {
     private lateinit var statusView: TextView
     private lateinit var previewView: AssistantBoardPreviewView
     private lateinit var calibrateButton: Button
+    private lateinit var minimizeButton: Button
+    private lateinit var moveListPanel: LinearLayout
+    private lateinit var moveListHeader: TextView
+    private lateinit var moveListScroll: ScrollView
+    private lateinit var moveListContainer: LinearLayout
+
+    /** One detected move and the win-rate swing attributed to it, from the mover's perspective. */
+    private data class MoveRecord(
+        val moveNumber: Int,
+        val player: Int,
+        val beforeWinRate: Float?,
+        var afterWinRate: Float?,
+    )
+
+    private val moveHistory = mutableListOf<MoveRecord>()
+    private var moveNumberCounter = 0
+    private var lastMoveTrackBoard: RecognizedBoard? = null
+    private var lastCompletedBlackWinRate: Float? = null
+    @Volatile private var panelMinimized = false
+    private var renderedMoveHistory: List<MoveHistoryEntry> = emptyList()
 
     private var projection: MediaProjection? = null
     private var projectionCallback: MediaProjection.Callback? = null
@@ -269,10 +297,38 @@ internal class LocalAssistantService : Service() {
             setText(R.string.assistant_stop)
             setOnClickListener { stopSelf() }
         })
+        minimizeButton = Button(this).apply {
+            setText(R.string.assistant_minimize)
+            setOnClickListener {
+                panelMinimized = !panelMinimized
+                applyPanelLayout()
+            }
+        }
+        buttons.addView(minimizeButton)
         controlView.addView(buttons)
         previewView = AssistantBoardPreviewView(this)
         previewView.update(null, null, boardSize = effectiveCalibration().boardSize)
         controlView.addView(previewView)
+        moveListHeader = TextView(this).apply {
+            setText(R.string.assistant_move_list_title)
+            setTextColor(0xFF6B6B6B.toInt())
+            textSize = 10f
+            setPadding(dp(6), dp(4), dp(6), dp(1))
+        }
+        moveListContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        moveListScroll = ScrollView(this).apply {
+            isVerticalScrollBarEnabled = false
+            addView(moveListContainer)
+        }
+        moveListPanel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(moveListHeader)
+            addView(moveListScroll)
+            visibility = View.GONE
+        }
+        controlView.addView(moveListPanel)
         controlParams = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
@@ -287,6 +343,7 @@ internal class LocalAssistantService : Service() {
         windowManager.addView(controlView, controlParams)
         overlayView.update(effectiveCalibration(), quarterTurns, null, null, true)
         updateOverlayVisibility()
+        applyPanelLayout()
     }
 
     private fun installPanelDragging() {
@@ -599,6 +656,7 @@ internal class LocalAssistantService : Service() {
         }
         val unchanged = previous?.colors == board.colors
         pendingBoard = board
+        trackMoveHistory(board, unchanged)
         val result = currentAnalysis?.takeIf { unchanged && it.position == currentPosition }
         val safeResult = result?.let { board.filterUnsafeCandidates(it) }
         val showCandidates = AppPreferences.load(this).candidates
@@ -717,6 +775,13 @@ internal class LocalAssistantService : Service() {
                     ?: state.analyses[target.key]
             }
         }
+        // Win-rate history uses the finished analysis only: a settled value per position, not the
+        // fluctuating live estimate, so each move's delta is stable once analysis finishes.
+        position?.let { target ->
+            state.completedAnalysis?.takeIf { it.position == target }?.let { completed ->
+                recordCompletedWinrate(completed.blackWinRate)
+            }
+        }
         val showCandidates = AppPreferences.load(this).candidates
         currentAnalysis = result
         val safeResult = result?.let { analysis ->
@@ -753,6 +818,126 @@ internal class LocalAssistantService : Service() {
             getString(R.string.assistant_error_format, status, state.error.take(80))
         else getString(R.string.assistant_status_format, status, state.blackStones, state.whiteStones,
             state.unknownStones, state.visits)
+        if (state.moveHistory !== renderedMoveHistory) {
+            renderedMoveHistory = state.moveHistory
+            renderMoveList(state.moveHistory)
+        }
+    }
+
+    private fun publishMoveHistory() {
+        val entries = moveHistory.map { record ->
+            MoveHistoryEntry(record.moveNumber, record.player,
+                winrateDelta(record.player, record.beforeWinRate, record.afterWinRate))
+        }
+        publishState { it.copy(moveHistory = entries) }
+    }
+
+    /**
+     * A move is only recorded once the new board has stayed identical for two frames, so a single
+     * glitchy frame cannot insert a phantom move. [stable] is true when this frame matches the
+     * previous one.
+     */
+    private fun trackMoveHistory(board: RecognizedBoard, stable: Boolean) {
+        if (!stable) return
+        val last = lastMoveTrackBoard
+        if (last == null) {
+            moveNumberCounter = board.blackCount + board.whiteCount
+            lastMoveTrackBoard = board
+            return
+        }
+        if (last.colors == board.colors) return
+        lastMoveTrackBoard = board
+        val detected = detectMove(last, board)
+        if (detected == null) {
+            // Not a recognisable single move — usually a board reset or a recognition correction.
+            // Re-seed the numbering; an empty board also wipes stale history from a previous game.
+            moveNumberCounter = board.blackCount + board.whiteCount
+            if (board.isEmptyBoard()) {
+                moveHistory.clear()
+                lastCompletedBlackWinRate = null
+                publishMoveHistory()
+            }
+            return
+        }
+        moveNumberCounter += 1
+        moveHistory += MoveRecord(
+            moveNumber = moveNumberCounter,
+            player = detected.player,
+            beforeWinRate = lastCompletedBlackWinRate,
+            afterWinRate = null,
+        )
+        if (moveHistory.size > MOVE_HISTORY_LIMIT) moveHistory.removeAt(0)
+        publishMoveHistory()
+    }
+
+    private fun recordCompletedWinrate(blackWinRate: Float) {
+        lastCompletedBlackWinRate = blackWinRate
+        val latest = moveHistory.lastOrNull() ?: return
+        if (latest.afterWinRate == null) {
+            latest.afterWinRate = blackWinRate
+            publishMoveHistory()
+        }
+    }
+
+    private fun renderMoveList(entries: List<MoveHistoryEntry>) {
+        if (!::moveListContainer.isInitialized) return
+        moveListPanel.visibility = if (!panelMinimized && entries.isNotEmpty()) View.VISIBLE else View.GONE
+        moveListContainer.removeAllViews()
+        for (entry in entries.takeLast(MOVE_HISTORY_DISPLAY)) {
+            moveListContainer.addView(buildMoveRow(entry))
+        }
+        if (entries.isNotEmpty()) {
+            moveListScroll.post { moveListScroll.fullScroll(View.FOCUS_DOWN) }
+        }
+    }
+
+    private fun buildMoveRow(entry: MoveHistoryEntry): View {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(6), dp(1), dp(6), dp(1))
+        }
+        val dotSize = dp(10)
+        val dot = View(this).apply {
+            layoutParams = LinearLayout.LayoutParams(dotSize, dotSize).apply { marginEnd = dp(6) }
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(if (entry.player == 1) 0xFF000000.toInt() else 0xFFFAFAFA.toInt())
+                setStroke(dp(1), 0xFF3A3A3A.toInt())
+            }
+        }
+        row.addView(dot)
+        val label = if (entry.player == 1) getString(R.string.assistant_color_black)
+            else getString(R.string.assistant_color_white)
+        val deltaText = entry.delta?.let { formatDelta(it) } ?: "—"
+        val text = TextView(this).apply {
+            textSize = 11f
+            text = "$label ${entry.moveNumber}  $deltaText"
+        }
+        val delta = entry.delta
+        text.setTextColor(when {
+            delta == null -> 0xFF24352B.toInt()
+            delta > 0.05f -> 0xFF1E8E4A.toInt()
+            delta < -0.05f -> 0xFFC0392B.toInt()
+            else -> 0xFF555555.toInt()
+        })
+        row.addView(text)
+        return row
+    }
+
+    private fun formatDelta(value: Float): String {
+        val tenths = (value * 10f).roundToInt()
+        val sign = if (tenths >= 0) "+" else "−"
+        val absTenths = if (tenths < 0) -tenths else tenths
+        return "$sign${absTenths / 10}.${absTenths % 10}"
+    }
+
+    private fun applyPanelLayout() {
+        if (!::controlView.isInitialized) return
+        previewView.visibility = if (panelMinimized) View.GONE else View.VISIBLE
+        minimizeButton.setText(if (panelMinimized) R.string.assistant_restore else R.string.assistant_minimize)
+        if (::moveListPanel.isInitialized) renderMoveList(renderedMoveHistory)
+        windowManager.updateViewLayout(controlView, controlParams)
     }
 
     private fun resetRecognition() {
@@ -764,11 +949,17 @@ internal class LocalAssistantService : Service() {
         currentPosition = null
         currentAnalysis = null
         displayedCandidates = emptySet()
+        moveHistory.clear()
+        moveNumberCounter = 0
+        lastMoveTrackBoard = null
+        lastCompletedBlackWinRate = null
+        renderedMoveHistory = emptyList()
         if (::overlayView.isInitialized) {
             overlayView.update(effectiveCalibration(), quarterTurns, null, null, true)
             previewView.update(null, null, boardSize = effectiveCalibration().boardSize)
         }
         updateAnalysisTarget()
+        publishMoveHistory()
         publishState { it.copy(unknownStones = 0, visits = 0, error = null) }
     }
 
@@ -889,6 +1080,9 @@ internal class LocalAssistantService : Service() {
         private const val REALIGN_INTERVAL_MS = 2000L
         private const val AUTO_CALIBRATE_ATTEMPTS = 3
         private const val REFINE_ATTEMPTS = 3
+        // Move/win-rate history kept in memory; the panel only shows the most recent entries.
+        private const val MOVE_HISTORY_LIMIT = 80
+        private const val MOVE_HISTORY_DISPLAY = 10
         private const val EXTRA_RESULT_CODE = "result_code"
         private const val EXTRA_RESULT_DATA = "result_data"
         private const val ACTION_START = "io.github.zhzy0077.katadroid.assistant.START"

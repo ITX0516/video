@@ -5,6 +5,8 @@ import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import android.graphics.RadialGradient
+import android.graphics.Shader
 import android.graphics.Typeface
 import android.view.MotionEvent
 import android.view.View
@@ -12,8 +14,11 @@ import androidx.compose.ui.graphics.toArgb
 import io.github.zhzy0077.katadroid.engine.PositionAnalysis
 import io.github.zhzy0077.katadroid.ui.record.candidateColor
 import io.github.zhzy0077.katadroid.ui.record.candidateTextColor
+import kotlin.math.cos
 import kotlin.math.hypot
 import kotlin.math.min
+import kotlin.math.sin
+import kotlin.random.Random
 
 /** A passive projection surface. It accepts touches only while the two corners are calibrated. */
 internal class AssistantOverlayView(context: Context) : View(context) {
@@ -76,32 +81,55 @@ internal class AssistantOverlayView(context: Context) : View(context) {
     }
 
     /**
-     * A translucent ring around the best move without an exact marker, so the player still has to
-     * find the precise intersection. The tint is saturated on purpose: the recogniser treats a
-     * saturated patch as an empty board crossing, so the hint cannot be misread as a stone.
+     * A diffuse, irregular fog bank over the region where the top candidates cluster. Several soft
+     * radial blobs overlap with no crisp outline or single centre, so the hint suggests an area
+     * without pinpointing the exact best intersection. The tint is saturated on purpose: the
+     * recogniser treats a saturated patch as an empty board crossing, so the fog cannot be misread
+     * as a stone.
      */
     private fun drawAreaHint(canvas: Canvas) {
         val recognized = board ?: return
         val result = recognized.filterUnsafeCandidates(analysis ?: return)
-        val best = result.candidates.firstOrNull() ?: return
-        if (best.move !in recognized.colors.indices) return
+        val candidateMoves = result.candidates.map { it.move }
+            .filter { it in recognized.colors.indices }
+        if (candidateMoves.isEmpty()) return
         val intervals = calibration.boardSize - 1
         val spacing = min(
             (calibration.right - calibration.left) * width / intervals,
             (calibration.bottom - calibration.top) * height / intervals,
         )
-        val point = calibration.point(best.move, width, height, quarterTurns)
-        val radius = (spacing * 1.5f).coerceIn(dp(34f), dp(98f))
+        // Centre the fog on the candidate cluster, not on the single best move, and size it from
+        // how spread out the candidates are so it reads as a region, not a pinpoint.
+        val points = candidateMoves.map { calibration.point(it, width, height, quarterTurns) }
+        val cx = points.map { it.x }.average().toFloat()
+        val cy = points.map { it.y }.average().toFloat()
+        val spread = points.maxOfOrNull { hypot(it.x - cx, it.y - cy) } ?: 0f
+        val baseRadius = (spread * 1.5f + spacing * 0.95f).coerceIn(dp(44f), dp(130f))
+        // Stable per position so the mist holds its shape while the board is unchanged.
+        val rng = Random(candidateMoves.fold(1) { acc, move -> acc * 31 + move }.toLong())
         markerPaint.style = Paint.Style.FILL
-        markerPaint.color = Color.argb(54, 40, 196, 116)
-        canvas.drawCircle(point.x, point.y, radius, markerPaint)
-        outlinePaint.style = Paint.Style.STROKE
-        outlinePaint.color = Color.argb(215, 40, 196, 116)
-        outlinePaint.strokeWidth = 3f
-        canvas.drawCircle(point.x, point.y, radius, outlinePaint)
-        outlinePaint.color = Color.argb(120, 40, 196, 116)
-        outlinePaint.strokeWidth = 1.5f
-        canvas.drawCircle(point.x, point.y, radius * 1.18f, outlinePaint)
+        try {
+            // Four overlapping blobs of varying size and offset build an irregular mist. Every
+            // blob, including the first, is pushed away from the cluster centre so none of them
+            // sits exactly on the best move.
+            val blobs = 4
+            for (i in 0 until blobs) {
+                val angle = (i.toFloat() / blobs) * 2f * Math.PI.toFloat() + rng.nextFloat() * 0.9f
+                val offset = baseRadius * (0.22f + rng.nextFloat() * 0.4f)
+                val bx = cx + cos(angle) * offset
+                val by = cy + sin(angle) * offset
+                val radius = baseRadius * (0.62f + rng.nextFloat() * 0.58f)
+                val peakAlpha = if (i == 0) 44 else (26 + rng.nextFloat() * 18).toInt()
+                markerPaint.shader = RadialGradient(
+                    bx, by, radius,
+                    intArrayOf(Color.argb(peakAlpha, 40, 196, 116), Color.argb(0, 40, 196, 116)),
+                    null, Shader.TileMode.CLAMP,
+                )
+                canvas.drawCircle(bx, by, radius, markerPaint)
+            }
+        } finally {
+            markerPaint.shader = null
+        }
     }
 
     private fun drawCandidates(canvas: Canvas) {

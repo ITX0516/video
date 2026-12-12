@@ -246,7 +246,7 @@
     <string name="assistant_hint_full">完整候选</string>
     <string name="assistant_hint_full_desc">分析过程中实时显示带胜率色的 A/B/C 候选点。</string>
     <string name="assistant_hint_area">仅范围</string>
-    <string name="assistant_hint_area_desc">棋盘更新后，等分析完成再在最佳落点附近画一个半透明范围圈，不给精确点，逼你自己找到那一手。</string>
+    <string name="assistant_hint_area_desc">棋盘更新后，等分析完成再在最佳区域附近铺一层柔和的雾气，不给精确点，逼你自己找到那一手。</string>
     <string name="assistant_hint_off">关闭</string>
     <string name="assistant_hint_off_desc">棋盘上不投影任何选点，控制面板仍显示胜率。</string>
     <string name="assistant_description">从屏幕识别校准后的 9、13 或 19 路棋盘并自动微调网格，在本机分析稳定局面，再把确认安全的 A / B / C 候选点投影回原棋盘。</string>
@@ -293,4 +293,9 @@
     <string name="assistant_black_percent">黑 %1$s%%</string>
     <string name="assistant_white_percent">白 %1$s%%</string>
     <string name="assistant_preview_description">识别棋盘：黑棋 %1$d 子，白棋 %2$d 子，%3$d 个不确定交叉点。橙色叉号表示不确定，不会在其上显示候选点。</string>
+    <string name="assistant_color_black">黑</string>
+    <string name="assistant_color_white">白</string>
+    <string name="assistant_move_list_title">胜率变化</string>
+    <string name="assistant_minimize">最小化</string>
+    <string name="assistant_restore">还原</string>
 </resources>

@@ -246,7 +246,7 @@
     <string name="assistant_hint_full">Full</string>
     <string name="assistant_hint_full_desc">Show A/B/C candidates with win-rate colours while the search runs.</string>
     <string name="assistant_hint_area">Area only</string>
-    <string name="assistant_hint_area_desc">After the board updates, show a translucent ring around the best area once analysis finishes — never the exact point, so you still find the move yourself.</string>
+    <string name="assistant_hint_area_desc">After the board updates, lay a soft fog over the best area once analysis finishes — never the exact point, so you still find the move yourself.</string>
     <string name="assistant_hint_off">Off</string>
     <string name="assistant_hint_off_desc">Project nothing onto the board; the control panel still shows the win rate.</string>
     <string name="assistant_description">Recognize a calibrated 9×9, 13×13 or 19×19 board from the screen, refine its grid automatically, analyze stable positions locally and project safe A / B / C candidates back onto the original board.</string>
@@ -293,4 +293,9 @@
     <string name="assistant_black_percent">Black %1$s%%</string>
     <string name="assistant_white_percent">White %1$s%%</string>
     <string name="assistant_preview_description">Recognized board: %1$d black, %2$d white and %3$d uncertain intersections. Orange crosses are uncertain and cannot receive candidates.</string>
+    <string name="assistant_color_black">Black</string>
+    <string name="assistant_color_white">White</string>
+    <string name="assistant_move_list_title">Win-rate changes</string>
+    <string name="assistant_minimize">Minimize</string>
+    <string name="assistant_restore">Restore</string>
 </resources>
