@@ -5,15 +5,21 @@ import io.github.zhzy0077.katadroid.engine.AnalysisPosition
 import io.github.zhzy0077.katadroid.engine.GoRules
 import io.github.zhzy0077.katadroid.engine.PositionAnalysis
 import kotlin.math.abs
+import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
+import kotlin.math.sin
 
 // Stones fill most of a cell, so the disk stays well inside a stone even with a slightly
-// imperfect frame. Sampling the diagonals avoids the two grid lines and the star point,
-// which would otherwise pull an empty crossing towards "stone" colours.
+// imperfect frame. Several radii are sampled and trimmed so an anti-aliased stone edge, a
+// specular highlight or a small frame drift cannot swing the reading. The exact centre and the
+// two grid axes are skipped: they carry grid-line ink, not stone colour.
 private const val CENTER_RADIUS = 0.26f
-private const val CENTER_SAMPLES = 16
+private val SAMPLE_RADII = floatArrayOf(0.55f, 0.82f, 1f)
+// Off-axis angles only, so no sample lands on the vertical or horizontal grid line.
+private val SAMPLE_ANGLES = floatArrayOf(30f, 60f, 120f, 150f, 210f, 240f, 300f, 330f)
+private const val CENTER_SAMPLES = 24
 // Stones on the outer lines extend past the outermost grid lines, so sampling must be
 // allowed to follow them into the board margin instead of collapsing onto the border line.
 private const val SAMPLE_MARGIN = 0.3f
@@ -222,20 +228,20 @@ object BoardRecognizer {
         val luminances = FloatArray(CENTER_SAMPLES)
         val saturations = FloatArray(CENTER_SAMPLES)
         var index = 0
-        for (gridY in -2..2) {
-            for (gridX in -2..2) {
-                if (gridX == 0 || gridY == 0) continue
+        for (radius in SAMPLE_RADII) {
+            for (angle in SAMPLE_ANGLES) {
+                val radians = angle * (Math.PI / 180.0)
                 val color = sample(
                     pixel, bounds,
-                    center.x + gridX * centerRadius / 2.25f,
-                    center.y + gridY * centerRadius / 2.25f,
+                    center.x + (cos(radians) * radius * centerRadius).toFloat(),
+                    center.y + (sin(radians) * radius * centerRadius).toFloat(),
                 )
                 luminances[index] = luminance(color)
                 saturations[index] = saturation(color)
                 index++
             }
         }
-        return IntersectionSample(median(luminances), median(saturations))
+        return IntersectionSample(trimmedMean(luminances), trimmedMean(saturations))
     }
 
     /**
@@ -317,4 +323,28 @@ object BoardRecognizer {
         val middle = values.size / 2
         return if (values.size % 2 == 0) (values[middle - 1] + values[middle]) / 2f else values[middle]
     }
+
+    /** Mean of the middle half after sorting; the dropped quarters are highlights and edge pixels. */
+    private fun trimmedMean(values: FloatArray): Float {
+        values.sort()
+        val trim = values.size / 4
+        var total = 0f
+        for (index in trim until values.size - trim) total += values[index]
+        return total / (values.size - 2 * trim)
+    }
 }
+
+/**
+ * True when the analysed position would differ. Unknown (3) and empty (0) crossings are both
+ * analysed as empty, so a crossing flickering between them must not discard a running analysis:
+ * only a real change — a stone appearing, vanishing or swapping colour — counts.
+ */
+internal fun RecognizedBoard.changesAnalysedPosition(previous: RecognizedBoard?): Boolean {
+    if (previous == null || previous.boardSize != boardSize) return true
+    for (index in colors.indices) {
+        if (analysedClass(previous.colors[index]) != analysedClass(colors[index])) return true
+    }
+    return false
+}
+
+private fun analysedClass(color: Int): Int = if (color == 3) 0 else color

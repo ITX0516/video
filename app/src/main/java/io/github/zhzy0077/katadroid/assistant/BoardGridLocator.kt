@@ -65,10 +65,45 @@ object BoardGridLocator {
         val limitX = min(spacingX * 0.55f, 32f)
         val limitY = min(spacingY * 0.55f, 32f)
         val baseline = gridScore(width, height, initial, spacingX, spacingY, pixel)
-        var best = initial
-        var bestScore = baseline
-        val stepX = max(1f, spacingX / 7f)
-        val stepY = max(1f, spacingY / 7f)
+        // A coarse pass moves each edge onto the lines; a second, finer pass pulls the frame to
+        // sub-pixel accuracy, which the stone sampler needs to stay clear of the grid lines.
+        val coarse = refine(width, height, initial, baseline, spacingX, spacingY,
+            max(1f, spacingX / 7f), max(1f, spacingY / 7f), limitX, limitY, pixel)
+        val fine = refine(width, height, coarse.first, coarse.second, spacingX, spacingY,
+            max(0.75f, spacingX / 20f), max(0.75f, spacingY / 20f),
+            max(1.5f, spacingX / 20f * 3f), max(1.5f, spacingY / 20f * 3f), pixel)
+        val best = fine.first
+        val bestScore = fine.second
+        val moved = abs(best.left - initial.left) * width >= 0.75f ||
+            abs(best.right - initial.right) * width >= 0.75f ||
+            abs(best.top - initial.top) * height >= 0.75f ||
+            abs(best.bottom - initial.bottom) * height >= 0.75f
+        return best.takeIf {
+            moved && bestScore >= MIN_ACCEPTED_SCORE &&
+                bestScore >= baseline * MIN_IMPROVEMENT && bestScore - baseline >= MIN_SCORE_GAIN
+        }
+    }
+
+    /**
+     * Moves each of the four edges independently within one step/limit budget and returns the best
+     * frame with its score. Edges are optimised one at a time, so the rectangle can fit a slightly
+     * non-square or shifted board without inventing lines that are not there.
+     */
+    private fun refine(
+        width: Int,
+        height: Int,
+        start: BoardCalibration,
+        startScore: Float,
+        spacingX: Float,
+        spacingY: Float,
+        stepX: Float,
+        stepY: Float,
+        limitX: Float,
+        limitY: Float,
+        pixel: (x: Int, y: Int) -> Int,
+    ): Pair<BoardCalibration, Float> {
+        var best = start
+        var bestScore = startScore
         for (edge in 0..3) {
             var edgeBest = best
             var edgeScore = bestScore
@@ -89,14 +124,7 @@ object BoardGridLocator {
             best = edgeBest
             bestScore = edgeScore
         }
-        val moved = abs(best.left - initial.left) * width >= 0.75f ||
-            abs(best.right - initial.right) * width >= 0.75f ||
-            abs(best.top - initial.top) * height >= 0.75f ||
-            abs(best.bottom - initial.bottom) * height >= 0.75f
-        return best.takeIf {
-            moved && bestScore >= MIN_ACCEPTED_SCORE &&
-                bestScore >= baseline * MIN_IMPROVEMENT && bestScore - baseline >= MIN_SCORE_GAIN
-        }
+        return best to bestScore
     }
 
     private fun BoardCalibration.movedEdge(edge: Int, delta: Float): BoardCalibration? = runCatching {

@@ -6,6 +6,7 @@ import io.github.zhzy0077.katadroid.assistant.BoardRecognizer
 import io.github.zhzy0077.katadroid.assistant.NextPlayerMode
 import io.github.zhzy0077.katadroid.assistant.RecognizedBoard
 import io.github.zhzy0077.katadroid.assistant.ScreenPoint
+import io.github.zhzy0077.katadroid.assistant.changesAnalysedPosition
 import io.github.zhzy0077.katadroid.assistant.defaultBoardCalibration
 import io.github.zhzy0077.katadroid.assistant.winRatePercentages
 import io.github.zhzy0077.katadroid.engine.AnalysisCandidate
@@ -309,6 +310,48 @@ class BoardRecognizerTest {
         val aligned = BoardGridLocator.support(size, size, calibration,
             woodBoardPixel(size, calibration, 0, stones, stoneRadius = 0.46f))
         assertTrue("Dense aligned support $aligned", aligned >= 0.08f)
+    }
+
+    @Test
+    fun emptyToUnknownFlickerDoesNotChangeTheAnalysedPosition() {
+        val withStone = RecognizedBoard(MutableList(361) { 0 }.apply { this[0] = 1 })
+        // A crossing flickering between empty and unknown keeps the same analysed position.
+        val flicker = RecognizedBoard(MutableList(361) { 0 }.apply {
+            this[0] = 1
+            this[5] = 3
+        })
+        assertFalse(flicker.changesAnalysedPosition(withStone))
+        // A real change still counts.
+        val coloured = RecognizedBoard(MutableList(361) { 0 }.apply {
+            this[0] = 1
+            this[5] = 2
+        })
+        assertTrue(coloured.changesAnalysedPosition(withStone))
+        // A stone vanishing into unknown is a real change too.
+        assertTrue(flicker.changesAnalysedPosition(coloured))
+        // No previous frame always counts as changed, and an unknown-to-empty flip is stable.
+        assertTrue(withStone.changesAnalysedPosition(null))
+        assertFalse(withStone.changesAnalysedPosition(flicker))
+    }
+
+    @Test
+    fun smallFrameOffsetStillRecognisesStones() {
+        val size = 400
+        val actual = BoardCalibration(0.05f, 0.05f, 0.95f, 0.95f)
+        val spacing = (actual.right - actual.left) / 18f
+        val shifted = actual.copy(
+            left = actual.left + spacing * 0.12f, right = actual.right + spacing * 0.12f,
+            top = actual.top + spacing * 0.12f, bottom = actual.bottom + spacing * 0.12f,
+        )
+        val blackMove = 3 + 3 * 19
+        val whiteMove = 15 + 3 * 19
+        val stones = mapOf(blackMove to rgb(35, 30, 25), whiteMove to rgb(238, 236, 228))
+        val recognized = BoardRecognizer.recognize(
+            size, size, shifted, 0, woodBoardPixel(size, actual, 0, stones),
+        )
+        assertEquals(1, recognized.colors[blackMove])
+        assertEquals(2, recognized.colors[whiteMove])
+        assertEquals(0, recognized.colors[9 + 9 * 19])
     }
 
     @Test

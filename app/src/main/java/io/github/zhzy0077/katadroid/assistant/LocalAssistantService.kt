@@ -667,9 +667,12 @@ internal class LocalAssistantService : Service() {
             emptyFrameStreak = 0
         }
         val unchanged = previous?.colors == board.colors
+        // Unknown (3) and empty (0) are both analysed as empty, so a crossing flickering between
+        // them must not throw away the running analysis and restart "waiting → analysing".
+        val positionStable = !board.changesAnalysedPosition(previous)
         pendingBoard = board
         trackMoveHistory(board, unchanged)
-        val result = currentAnalysis?.takeIf { unchanged && it.position == currentPosition }
+        val result = currentAnalysis?.takeIf { positionStable && it.position == currentPosition }
         val safeResult = result?.let { board.filterUnsafeCandidates(it) }
         val showCandidates = AppPreferences.load(this).candidates
         // Only the full mode paints move markers; the area ring and "off" do not cover crossings.
@@ -680,7 +683,7 @@ internal class LocalAssistantService : Service() {
         }
         overlayView.update(effectiveCalibration(), quarterTurns, board, result, showCandidates, hintMode)
         previewView.update(board, result, quarterTurns)
-        if (!unchanged) {
+        if (!positionStable) {
             currentPosition = null
             updateAnalysisTarget()
             publishState {
