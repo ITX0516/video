@@ -73,11 +73,19 @@ object NpuProbe {
 
     fun options(context: Context, accelerator: Accelerator): CompiledModel.Options =
         CompiledModel.Options(accelerator).apply {
+            // A single KataGo inference is latency-bound and the search itself runs
+            // one thread, so give the CPU backend every core instead of leaving it
+            // single-threaded. cpuOptions is ignored on the GPU and NPU paths.
+            if (accelerator == Accelerator.CPU)
+                cpuOptions = CompiledModel.CpuOptions(numThreads = cpuThreadCount())
             if (accelerator == Accelerator.GPU)
                 gpuOptions = CompiledModel.GpuOptions(precision = CompiledModel.GpuOptions.Precision.FP32)
             if (accelerator == Accelerator.NPU && vendor(context) == Vendor.QUALCOMM)
                 qualcommOptions = CompiledModel.QualcommOptions(logLevel = CompiledModel.QualcommOptions.LogLevel.WARN)
         }
+
+    /** Every core the process may use; XNNPACK spreads a single inference across them. */
+    private fun cpuThreadCount(): Int = Runtime.getRuntime().availableProcessors().coerceAtLeast(1)
 
     fun verifyBuffers(context: Context, types: List<TensorBufferType>, name: String) {
         val hardware = when (vendor(context)) {
