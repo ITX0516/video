@@ -32,6 +32,15 @@ internal class AssistantOverlayView(context: Context) : View(context) {
     private var draggedCorner = -1
     var onCalibrationChanged: ((BoardCalibration) -> Unit)? = null
 
+    // Crossings our own guidance is painting right now (move markers in full mode, mist in area
+    // mode). Captured frames contain this overlay, so the recogniser must be told which crossings
+    // to keep instead of reading the overlay back as a change.
+    @Volatile private var annotationMoves: Set<Int> = emptySet()
+
+    /** Intersections the overlay is painting; a captured frame shows them, so recognition keeps
+     *  their previous value rather than mistaking the tint for a stone. */
+    fun drawnMoves(): Set<Int> = annotationMoves
+
     private val markerPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val outlinePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
@@ -72,11 +81,15 @@ internal class AssistantOverlayView(context: Context) : View(context) {
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
         if (width <= 0 || height <= 0) return
-        if (calibrating) drawCalibration(canvas)
-        else if (showCandidates) when (hintMode) {
-            AssistantHintMode.FULL -> drawCandidates(canvas)
-            AssistantHintMode.AREA -> drawAreaHint(canvas)
-            AssistantHintMode.OFF -> Unit
+        annotationMoves = when {
+            calibrating -> {
+                drawCalibration(canvas)
+                emptySet()
+            }
+            !showCandidates -> emptySet()
+            hintMode == AssistantHintMode.FULL -> drawCandidates(canvas)
+            hintMode == AssistantHintMode.AREA -> drawAreaHint(canvas)
+            else -> emptySet()
         }
     }
 
@@ -87,12 +100,12 @@ internal class AssistantOverlayView(context: Context) : View(context) {
      * recogniser treats a saturated patch as an empty board crossing, so the fog cannot be misread
      * as a stone.
      */
-    private fun drawAreaHint(canvas: Canvas) {
-        val recognized = board ?: return
-        val result = recognized.filterUnsafeCandidates(analysis ?: return)
+    private fun drawAreaHint(canvas: Canvas): Set<Int> {
+        val recognized = board ?: return emptySet()
+        val result = recognized.filterUnsafeCandidates(analysis ?: return emptySet())
         val candidateMoves = result.candidates.map { it.move }
             .filter { it in recognized.colors.indices }
-        if (candidateMoves.isEmpty()) return
+        if (candidateMoves.isEmpty()) return emptySet()
         val intervals = calibration.boardSize - 1
         val spacing = min(
             (calibration.right - calibration.left) * width / intervals,
@@ -107,43 +120,56 @@ internal class AssistantOverlayView(context: Context) : View(context) {
         val baseRadius = (spread * 1.5f + spacing * 0.95f).coerceIn(dp(44f), dp(130f))
         // Stable per position so the mist holds its shape while the board is unchanged.
         val rng = Random(candidateMoves.fold(1) { acc, move -> acc * 31 + move }.toLong())
+        // Four overlapping blobs of varying size and offset build an irregular mist. Every blob,
+        // including the first, is pushed away from the cluster centre so none of them sits exactly
+        // on the best move.
+        val blobs = 4
+        val bank = ArrayList<FogBlob>(blobs)
+        for (i in 0 until blobs) {
+            val angle = (i.toFloat() / blobs) * 2f * Math.PI.toFloat() + rng.nextFloat() * 0.9f
+            val offset = baseRadius * (0.22f + rng.nextFloat() * 0.4f)
+            val radius = baseRadius * (0.62f + rng.nextFloat() * 0.58f)
+            val peakAlpha = if (i == 0) 44 else (26 + rng.nextFloat() * 18).toInt()
+            bank += FogBlob(cx + cos(angle) * offset, cy + sin(angle) * offset, radius, peakAlpha)
+        }
         markerPaint.style = Paint.Style.FILL
         try {
-            // Four overlapping blobs of varying size and offset build an irregular mist. Every
-            // blob, including the first, is pushed away from the cluster centre so none of them
-            // sits exactly on the best move.
-            val blobs = 4
-            for (i in 0 until blobs) {
-                val angle = (i.toFloat() / blobs) * 2f * Math.PI.toFloat() + rng.nextFloat() * 0.9f
-                val offset = baseRadius * (0.22f + rng.nextFloat() * 0.4f)
-                val bx = cx + cos(angle) * offset
-                val by = cy + sin(angle) * offset
-                val radius = baseRadius * (0.62f + rng.nextFloat() * 0.58f)
-                val peakAlpha = if (i == 0) 44 else (26 + rng.nextFloat() * 18).toInt()
+            for (blob in bank) {
                 markerPaint.shader = RadialGradient(
-                    bx, by, radius,
-                    intArrayOf(Color.argb(peakAlpha, 40, 196, 116), Color.argb(0, 40, 196, 116)),
+                    blob.x, blob.y, blob.radius,
+                    intArrayOf(Color.argb(blob.alpha, 40, 196, 116), Color.argb(0, 40, 196, 116)),
                     null, Shader.TileMode.CLAMP,
                 )
-                canvas.drawCircle(bx, by, radius, markerPaint)
+                canvas.drawCircle(blob.x, blob.y, blob.radius, markerPaint)
             }
         } finally {
             markerPaint.shader = null
         }
+        // The mist tints every crossing inside a blob. Report them so the recogniser keeps their
+        // previous value instead of reading the tint back as a board change, which reset the
+        // analysis, cleared the mist and looped "waiting → analyzing → annotate".
+        val covered = HashSet<Int>()
+        for (move in 0 until calibration.boardSize * calibration.boardSize) {
+            val point = calibration.point(move, width, height, quarterTurns)
+            if (bank.any { hypot(point.x - it.x, point.y - it.y) <= it.radius }) covered.add(move)
+        }
+        return covered
     }
 
-    private fun drawCandidates(canvas: Canvas) {
-        val recognized = board ?: return
-        val result = recognized.filterUnsafeCandidates(analysis ?: return)
+    private fun drawCandidates(canvas: Canvas): Set<Int> {
+        val recognized = board ?: return emptySet()
+        val result = recognized.filterUnsafeCandidates(analysis ?: return emptySet())
         val player = result.position.nextPlayer
-        val bestWinRate = result.candidates.maxOfOrNull { it.winRateFor(player) } ?: return
+        val bestWinRate = result.candidates.maxOfOrNull { it.winRateFor(player) } ?: return emptySet()
         val intervals = calibration.boardSize - 1
         val horizontalSpacing = (calibration.right - calibration.left) * width / intervals
         val verticalSpacing = (calibration.bottom - calibration.top) * height / intervals
         val radius = (min(horizontalSpacing, verticalSpacing) * .32f).coerceIn(11f, 30f)
         textPaint.textSize = radius * .95f
+        val drawn = HashSet<Int>()
         result.candidates.forEach { candidate ->
             if (candidate.move !in recognized.colors.indices) return@forEach
+            drawn.add(candidate.move)
             val point = calibration.point(candidate.move, width, height, quarterTurns)
             val fill = candidateColor(candidate.winRateFor(player), bestWinRate).toArgb()
             markerPaint.color = fill
@@ -154,6 +180,7 @@ internal class AssistantOverlayView(context: Context) : View(context) {
             textPaint.color = candidateTextColor(candidateColor(candidate.winRateFor(player), bestWinRate)).toArgb()
             canvas.drawText(candidate.label, point.x, point.y - (textPaint.ascent() + textPaint.descent()) / 2f, textPaint)
         }
+        return drawn
     }
 
     private fun drawCalibration(canvas: Canvas) {
@@ -228,4 +255,6 @@ internal class AssistantOverlayView(context: Context) : View(context) {
     }
 
     private fun dp(value: Float) = value * resources.displayMetrics.density
+
+    private class FogBlob(val x: Float, val y: Float, val radius: Float, val alpha: Int)
 }

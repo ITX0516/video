@@ -645,6 +645,18 @@ internal class LocalAssistantService : Service() {
         val previous = pendingBoard
         val protected = HashSet<Int>()
         if (protectCandidates) protected.addAll(displayedCandidates)
+        // Our guidance is captured together with the board. The area-mode mist tints a whole cluster
+        // of crossings, so reading them back flipped a crossing, reset the analysis, cleared the
+        // mist and looped "waiting → analyzing → annotate". Keep the crossings the overlay painted,
+        // but only where the tint was misread: a crossing that still reads as a solid stone is a
+        // real move played under the translucent hint and must not be masked.
+        if (::overlayView.isInitialized) {
+            for (move in overlayView.drawnMoves()) {
+                if (move in recognized.colors.indices && recognized.colors[move] !in 1..2) {
+                    protected.add(move)
+                }
+            }
+        }
         if (protectPanel) protected.addAll(occludedMoves(effectiveCalibration()))
         val board = if (protected.isEmpty()) recognized else recognized.keepProtected(previous, protected)
         if (board.isEmptyBoard() && previous?.isEmptyBoard() == false) {
