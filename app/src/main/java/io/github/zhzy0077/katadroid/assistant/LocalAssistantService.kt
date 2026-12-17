@@ -25,6 +25,7 @@ import android.os.Handler
 import android.os.HandlerThread
 import android.os.IBinder
 import android.os.Looper
+import android.os.Process
 import android.os.SystemClock
 import android.provider.MediaStore
 import android.provider.Settings
@@ -178,6 +179,7 @@ internal class LocalAssistantService : Service() {
     // their last verified value instead of reading the panel's cream background as white stones.
     @Volatile private var panelBounds: RectF? = null
     @Volatile private var captureInFlight = false
+    @Volatile private var captureInFlightSince = 0L
     @Volatile private var scanIntervalMs = AssistantPreferences.DEFAULT_SCAN_INTERVAL_MS.toLong()
     @Volatile private var panelRecapture = true
     private var emptyFrameStreak = 0
@@ -195,7 +197,9 @@ internal class LocalAssistantService : Service() {
         val bounds = windowManager.maximumWindowMetrics.bounds
         displayWidth = bounds.width()
         displayHeight = bounds.height()
-        captureThread = HandlerThread("katadroid-screen-recognition")
+        // Recognition shares the CPU with the search. A display-level priority keeps frames from
+        // waiting behind the engine's worker thread so the preview tracks the real board.
+        captureThread = HandlerThread("katadroid-screen-recognition", Process.THREAD_PRIORITY_DISPLAY)
         captureThread.start()
         captureHandler = Handler(captureThread.looper)
         controller = AnalysisController(
@@ -620,11 +624,19 @@ internal class LocalAssistantService : Service() {
             drain(reader)
             return
         }
-        if (captureInFlight) {
-            drain(reader)
-            return
-        }
         val now = SystemClock.elapsedRealtime()
+        if (captureInFlight) {
+            // The panel-hiding and auto-locate captures resume through the main thread. If that hop
+            // is ever lost the gate would stay closed and recognition would freeze for good, so
+            // reopen it: a capture that finally runs is discarded by its generation check anyway.
+            if (now - captureInFlightSince < CAPTURE_STALL_TIMEOUT_MS) {
+                drain(reader)
+                return
+            }
+            captureInFlight = false
+            Log.w("KataDroidAssistant", "Reopened a board capture that never returned")
+            mainHandler.post { if (::controlView.isInitialized) controlView.visibility = View.VISIBLE }
+        }
         if (needsAutoLocate) {
             val interval = if (autoLocateFailures >= AUTO_LOCATE_SLOW_AFTER) {
                 AUTO_LOCATE_SLOW_INTERVAL_MS
@@ -637,8 +649,11 @@ internal class LocalAssistantService : Service() {
             }
             lastAutoLocateAt = now
             captureInFlight = true
+            captureInFlightSince = now
             if (autoLocateFailures < AUTO_LOCATE_HIDE_ATTEMPTS) {
-                // The opaque panel hides part of the board; hide it for the locating frame.
+                // The opaque panel hides part of the board; hide it for the locating frame. The
+                // capture stays inside this main-thread hop so the frame is read only after the
+                // panel is gone; if the hop itself is delayed the stall timeout reopens the gate.
                 mainHandler.post {
                     if (::controlView.isInitialized) controlView.visibility = View.INVISIBLE
                     captureHandler.postDelayed({
@@ -671,9 +686,12 @@ internal class LocalAssistantService : Service() {
         }
         lastCaptureAt = now
         captureInFlight = true
+        captureInFlightSince = now
         if (cleanDue) {
             // Crossings under the panel cannot be read while it is visible. Hide it for one frame;
-            // candidate markers stay on screen and keep their previous value instead.
+            // candidate markers stay on screen and keep their previous value instead. The capture
+            // stays inside this main-thread hop so the frame is read only after the panel is gone;
+            // if the hop itself is delayed the stall timeout reopens the gate.
             lastCleanCaptureAt = now
             mainHandler.post {
                 if (::controlView.isInitialized) controlView.visibility = View.INVISIBLE
@@ -1169,6 +1187,10 @@ internal class LocalAssistantService : Service() {
         pendingBoard = null
         lastCaptureAt = 0L
         lastCleanCaptureAt = 0L
+        // A capture from the previous generation is discarded, so nothing is waiting for it: reopen
+        // the frame gate instead of leaving recognition paused until the stale capture returns.
+        captureInFlight = false
+        captureInFlightSince = 0L
         currentPosition = null
         currentAnalysis = null
         displayedCandidates = emptySet()
@@ -1293,6 +1315,8 @@ internal class LocalAssistantService : Service() {
         private const val NOTIFICATION_ID = 42
         private const val CLEAN_CAPTURE_INTERVAL_MS = 1500L
         private const val OVERLAY_HIDE_MS = 100L
+        // A frame capture is a few dozen milliseconds; anything older than this was lost, not slow.
+        private const val CAPTURE_STALL_TIMEOUT_MS = 3000L
         private const val AUTO_LOCATE_INTERVAL_MS = 900L
         private const val AUTO_LOCATE_SLOW_AFTER = 4
         private const val AUTO_LOCATE_SLOW_INTERVAL_MS = 2500L
