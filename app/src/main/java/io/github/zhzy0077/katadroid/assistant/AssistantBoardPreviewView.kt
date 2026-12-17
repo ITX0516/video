@@ -22,6 +22,7 @@ internal class AssistantBoardPreviewView(context: Context) : View(context) {
     private var blackWinRate: Float? = null
     private var quarterTurns = 0
     private var previewGrid = BoardCalibration(0f, 0f, 1f, 1f)
+    private var scale = AssistantPreferences.DEFAULT_PANEL_SCALE
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.rgb(36, 53, 43)
@@ -47,26 +48,35 @@ internal class AssistantBoardPreviewView(context: Context) : View(context) {
         invalidate()
     }
 
+    /** Resizes the preview (and the panel that wraps it) without touching the recognition frame. */
+    fun setScaleFactor(value: Float) {
+        val clamped = value.coerceIn(AssistantPreferences.MIN_PANEL_SCALE, AssistantPreferences.MAX_PANEL_SCALE)
+        if (clamped == scale) return
+        scale = clamped
+        requestLayout()
+        invalidate()
+    }
+
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-        setMeasuredDimension(dp(120), dp(146))
+        setMeasuredDimension(scaled(120), scaled(146))
     }
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
-        textPaint.textSize = dp(9).toFloat()
-        val side = min(width - dp(14), dp(106)).toFloat()
+        textPaint.textSize = sp(9)
+        val side = min(width - sp(14), sp(106))
         val left = (width - side) / 2f
-        val top = dp(4).toFloat()
+        val top = sp(4)
         drawBoard(canvas, left, top, side)
         val percentages = blackWinRate?.let(::winRatePercentages)
-        val labelY = top + side + dp(17)
+        val labelY = top + side + sp(17)
         textPaint.textAlign = Paint.Align.LEFT
         val blackText = percentages?.first?.toString() ?: "--"
         val whiteText = percentages?.second?.toString() ?: "--"
         canvas.drawText(context.getString(R.string.assistant_black_percent, blackText), left, labelY, textPaint)
         textPaint.textAlign = Paint.Align.RIGHT
         canvas.drawText(context.getString(R.string.assistant_white_percent, whiteText), left + side, labelY, textPaint)
-        val bar = RectF(left, labelY + dp(5), left + side, labelY + dp(17))
+        val bar = RectF(left, labelY + sp(5), left + side, labelY + sp(17))
         paint.style = Paint.Style.FILL
         paint.color = Color.rgb(238, 238, 232)
         canvas.drawRoundRect(bar, bar.height() / 2f, bar.height() / 2f, paint)
@@ -75,7 +85,7 @@ internal class AssistantBoardPreviewView(context: Context) : View(context) {
             canvas.drawRect(bar.left, bar.top, bar.left + bar.width() * percentages.first / 100f, bar.bottom, paint)
         }
         paint.style = Paint.Style.STROKE
-        paint.strokeWidth = dp(1).toFloat()
+        paint.strokeWidth = sp(1)
         paint.color = Color.rgb(90, 99, 92)
         canvas.drawRoundRect(bar, bar.height() / 2f, bar.height() / 2f, paint)
         paint.style = Paint.Style.FILL
@@ -84,7 +94,7 @@ internal class AssistantBoardPreviewView(context: Context) : View(context) {
     private fun drawBoard(canvas: Canvas, left: Float, top: Float, side: Float) {
         paint.style = Paint.Style.FILL
         paint.color = Color.rgb(216, 174, 108)
-        canvas.drawRoundRect(RectF(left, top, left + side, top + side), dp(5).toFloat(), dp(5).toFloat(), paint)
+        canvas.drawRoundRect(RectF(left, top, left + side, top + side), sp(5), sp(5), paint)
         paint.color = Color.rgb(91, 70, 42)
         paint.strokeWidth = 1f
         val boardSize = previewGrid.boardSize
@@ -98,7 +108,7 @@ internal class AssistantBoardPreviewView(context: Context) : View(context) {
         val stones = board
         if (stones == null) {
             textPaint.textAlign = Paint.Align.CENTER
-            textPaint.textSize = dp(12).toFloat()
+            textPaint.textSize = sp(12)
             canvas.drawText(context.getString(R.string.assistant_preview_waiting), left + side / 2f, top + side / 2f, textPaint)
             return
         }
@@ -129,4 +139,8 @@ internal class AssistantBoardPreviewView(context: Context) : View(context) {
     }
 
     private fun dp(value: Int) = (value * resources.displayMetrics.density).roundToInt()
+
+    private fun scaled(value: Int) = (dp(value) * scale).roundToInt()
+
+    private fun sp(value: Int) = dp(value) * scale
 }

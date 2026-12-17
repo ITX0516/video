@@ -298,4 +298,11 @@
     <string name="assistant_move_list_title">胜率变化</string>
     <string name="assistant_minimize">最小化</string>
     <string name="assistant_restore">还原</string>
+    <string name="assistant_export_sgf">棋谱</string>
+    <string name="assistant_resize">缩放</string>
+    <string name="assistant_export_unsupported">仅支持导出 19×19 棋谱</string>
+    <string name="assistant_export_empty">暂无落子记录</string>
+    <string name="assistant_export_saved">棋谱已保存到 %1$s</string>
+    <string name="assistant_export_failed">导出失败</string>
+    <string name="assistant_export_downloads">下载/%1$s</string>
 </resources>

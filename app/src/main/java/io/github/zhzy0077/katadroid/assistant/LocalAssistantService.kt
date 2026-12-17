@@ -5,6 +5,7 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
@@ -12,17 +13,20 @@ import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.PixelFormat
 import android.graphics.RectF
+import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.hardware.display.DisplayManager
 import android.media.Image
 import android.media.ImageReader
 import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
+import android.os.Environment
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.IBinder
 import android.os.Looper
 import android.os.SystemClock
+import android.provider.MediaStore
 import android.provider.Settings
 import android.util.Log
 import android.view.Gravity
@@ -33,6 +37,7 @@ import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import android.widget.Toast
 import androidx.annotation.StringRes
 import io.github.zhzy0077.katadroid.MainActivity
 import io.github.zhzy0077.katadroid.NpuProbe
@@ -46,8 +51,14 @@ import io.github.zhzy0077.katadroid.engine.KataGoModel
 import io.github.zhzy0077.katadroid.engine.KataGoSession
 import io.github.zhzy0077.katadroid.engine.PositionAnalysis
 import io.github.zhzy0077.katadroid.engine.openSelectedSession
+import io.github.zhzy0077.katadroid.sgf.SgfCodec
+import io.github.zhzy0077.katadroid.sgf.SgfNode
+import io.github.zhzy0077.katadroid.sgf.pointSgf
 import io.github.zhzy0077.katadroid.ui.AppPreferences
 import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlinx.coroutines.CoroutineScope
@@ -75,6 +86,7 @@ internal data class MoveHistoryEntry(
     val moveNumber: Int,
     val player: Int,
     val delta: Float?,
+    val move: Int? = null,
 )
 
 internal data class LocalAssistantUiState(
@@ -105,6 +117,11 @@ internal class LocalAssistantService : Service() {
     private lateinit var previewView: AssistantBoardPreviewView
     private lateinit var calibrateButton: Button
     private lateinit var minimizeButton: Button
+    private lateinit var turnAutoButton: Button
+    private lateinit var turnBlackButton: Button
+    private lateinit var turnWhiteButton: Button
+    private lateinit var exportButton: Button
+    private lateinit var resizeHandle: Button
     private lateinit var moveListPanel: LinearLayout
     private lateinit var moveListHeader: TextView
     private lateinit var moveListScroll: ScrollView
@@ -114,6 +131,7 @@ internal class LocalAssistantService : Service() {
     private data class MoveRecord(
         val moveNumber: Int,
         val player: Int,
+        val move: Int?,
         val beforeWinRate: Float?,
         var afterWinRate: Float?,
     )
@@ -123,6 +141,10 @@ internal class LocalAssistantService : Service() {
     private var lastMoveTrackBoard: RecognizedBoard? = null
     private var lastCompletedBlackWinRate: Float? = null
     @Volatile private var panelMinimized = false
+    @Volatile private var panelScale = AssistantPreferences.DEFAULT_PANEL_SCALE
+    // Which side is to move. AUTO alternates from the stone counts; BLACK/WHITE let the user anchor
+    // the turn once and advance automatically as moves are detected, so it stays right to the end.
+    @Volatile private var sideToMove = NextPlayerMode.AUTO
     private var renderedMoveHistory: List<MoveHistoryEntry> = emptyList()
 
     private var projection: MediaProjection? = null
@@ -189,6 +211,8 @@ internal class LocalAssistantService : Service() {
         scanIntervalMs = AssistantPreferences.scanIntervalMs(this).toLong()
         panelRecapture = AssistantPreferences.panelRecapture(this)
         hintMode = AssistantPreferences.hintMode(this)
+        panelScale = AssistantPreferences.panelScale(this)
+        sideToMove = AssistantPreferences.nextPlayer(this)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -306,8 +330,10 @@ internal class LocalAssistantService : Service() {
         }
         buttons.addView(minimizeButton)
         controlView.addView(buttons)
+        controlView.addView(createOptionsRow())
         previewView = AssistantBoardPreviewView(this)
         previewView.update(null, null, boardSize = effectiveCalibration().boardSize)
+        previewView.setScaleFactor(panelScale)
         controlView.addView(previewView)
         moveListHeader = TextView(this).apply {
             setText(R.string.assistant_move_list_title)
@@ -344,6 +370,180 @@ internal class LocalAssistantService : Service() {
         overlayView.update(effectiveCalibration(), quarterTurns, null, null, true)
         updateOverlayVisibility()
         applyPanelLayout()
+    }
+
+    /** Turn anchor, game-record export and the resize handle share one compact row. */
+    private fun createOptionsRow(): LinearLayout {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(2), 0, 0)
+        }
+        turnAutoButton = compactButton(R.string.mode_auto) { selectSideToMove(NextPlayerMode.AUTO) }
+        turnBlackButton = compactButton(R.string.black) { selectSideToMove(NextPlayerMode.BLACK) }
+        turnWhiteButton = compactButton(R.string.white) { selectSideToMove(NextPlayerMode.WHITE) }
+        row.addView(turnAutoButton)
+        row.addView(turnBlackButton)
+        row.addView(turnWhiteButton)
+        exportButton = compactButton(R.string.assistant_export_sgf) { exportGameRecord() }
+        row.addView(exportButton)
+        resizeHandle = compactButton(R.string.assistant_resize) {}
+        installResizeHandle()
+        row.addView(resizeHandle)
+        styleSideToMoveButtons()
+        return row
+    }
+
+    private fun compactButton(@StringRes textRes: Int, onClick: () -> Unit): Button = Button(this).apply {
+        setText(textRes)
+        textSize = 11f
+        minWidth = 0
+        minimumWidth = 0
+        minHeight = 0
+        minimumHeight = 0
+        setPadding(dp(6), dp(2), dp(6), dp(2))
+        setOnClickListener { onClick() }
+    }
+
+    /** Anchors the side to move; in manual mode it then advances with each detected move. */
+    private fun selectSideToMove(mode: NextPlayerMode) {
+        sideToMove = mode
+        AssistantPreferences.setNextPlayer(this, mode)
+        styleSideToMoveButtons()
+        val settings = AppPreferences.load(this)
+        currentPosition = pendingBoard?.toPosition(mode, settings.rules, settings.komi)
+        currentAnalysis = null
+        updateAnalysisTarget()
+    }
+
+    private fun styleSideToMoveButtons() {
+        if (!::turnAutoButton.isInitialized) return
+        fun style(button: Button, active: Boolean) {
+            button.alpha = if (active) 1f else 0.45f
+            button.setTypeface(null, if (active) Typeface.BOLD else Typeface.NORMAL)
+        }
+        style(turnAutoButton, sideToMove == NextPlayerMode.AUTO)
+        style(turnBlackButton, sideToMove == NextPlayerMode.BLACK)
+        style(turnWhiteButton, sideToMove == NextPlayerMode.WHITE)
+    }
+
+    private fun installResizeHandle() {
+        var startX = 0f
+        var startScale = panelScale
+        var dragging = false
+        resizeHandle.setOnTouchListener { _, event ->
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    startX = event.rawX
+                    startScale = panelScale
+                    dragging = true
+                    true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    if (dragging) {
+                        // Drag right to grow, left to shrink; ~220 dp of travel doubles the panel.
+                        applyPanelScale(startScale * (1f + (event.rawX - startX) / dp(220)))
+                    }
+                    true
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    if (dragging) {
+                        dragging = false
+                        AssistantPreferences.setPanelScale(this, panelScale)
+                        lastCleanCaptureAt = 0L
+                    }
+                    true
+                }
+                else -> false
+            }
+        }
+    }
+
+    private fun applyPanelScale(value: Float) {
+        panelScale = value.coerceIn(AssistantPreferences.MIN_PANEL_SCALE, AssistantPreferences.MAX_PANEL_SCALE)
+        if (::previewView.isInitialized) previewView.setScaleFactor(panelScale)
+        if (::controlView.isInitialized) windowManager.updateViewLayout(controlView, controlParams)
+    }
+
+    /** Advance a manually anchored turn so the choice stays correct for the whole game. */
+    private fun advanceSideToMove(detected: DetectedMove) {
+        if (detected.move == null) return
+        val next = when (sideToMove) {
+            NextPlayerMode.BLACK -> NextPlayerMode.WHITE
+            NextPlayerMode.WHITE -> NextPlayerMode.BLACK
+            NextPlayerMode.AUTO -> return
+        }
+        sideToMove = next
+        AssistantPreferences.setNextPlayer(this, next)
+        styleSideToMoveButtons()
+    }
+
+    private fun exportGameRecord() {
+        if (effectiveCalibration().boardSize != 19) {
+            toast(getString(R.string.assistant_export_unsupported))
+            return
+        }
+        val moves = moveHistory.filter { it.move != null }
+        if (moves.isEmpty()) {
+            toast(getString(R.string.assistant_export_empty))
+            return
+        }
+        val name = "KataDroid-${SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())}.sgf"
+        val result = runCatching { saveGameRecord(name, buildSgf(moves)) }
+        toast(result.fold(
+            onSuccess = { location -> getString(R.string.assistant_export_saved, location) },
+            onFailure = { getString(R.string.assistant_export_failed) },
+        ))
+    }
+
+    private fun buildSgf(moves: List<MoveRecord>): String {
+        val settings = AppPreferences.load(this)
+        val root = SgfNode(linkedMapOf(
+            "FF" to listOf("4"), "GM" to listOf("1"), "SZ" to listOf("19"),
+            "CA" to listOf("UTF-8"), "AP" to listOf("KataDroid:1.0"),
+            "RU" to listOf(settings.rules.id), "KM" to listOf(settings.komi.toString()),
+        ))
+        var node = root
+        for (record in moves) {
+            val point = record.move ?: continue
+            if (point !in 0 until 361) continue
+            val child = SgfNode(linkedMapOf((if (record.player == 1) "B" else "W") to listOf(pointSgf(point))))
+            node.children += child
+            node = child
+        }
+        return SgfCodec.encode(root)
+    }
+
+    /** Saves to the shared Downloads collection, falling back to app storage when unavailable. */
+    private fun saveGameRecord(name: String, content: String): String {
+        val bytes = content.toByteArray(Charsets.UTF_8)
+        val values = ContentValues().apply {
+            put(MediaStore.Downloads.DISPLAY_NAME, name)
+            put(MediaStore.Downloads.MIME_TYPE, "application/x-go-sgf")
+            put(MediaStore.Downloads.IS_PENDING, 1)
+        }
+        val uri = runCatching { contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) }
+            .getOrNull()
+        if (uri != null) {
+            try {
+                contentResolver.openOutputStream(uri, "wt")?.use { it.write(bytes) }
+                    ?: throw java.io.IOException("No output stream")
+                val ready = ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) }
+                contentResolver.update(uri, ready, null, null)
+                return getString(R.string.assistant_export_downloads, name)
+            } catch (error: Exception) {
+                runCatching { contentResolver.delete(uri, null, null) }
+                throw error
+            }
+        }
+        val directory = getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: filesDir
+        val file = File(directory, name)
+        file.writeBytes(bytes)
+        return file.absolutePath
+    }
+
+    private fun toast(message: String) {
+        Toast.makeText(this, message, Toast.LENGTH_LONG).show()
     }
 
     private fun installPanelDragging() {
@@ -698,7 +898,7 @@ internal class LocalAssistantService : Service() {
                 unknownStones = board.unknownCount)
         }
         val settings = AppPreferences.load(this)
-        val position = board.toPosition(AssistantPreferences.nextPlayer(this), settings.rules, settings.komi)
+        val position = board.toPosition(sideToMove, settings.rules, settings.komi)
         publishState {
             it.copy(blackStones = board.blackCount, whiteStones = board.whiteCount,
                 unknownStones = board.unknownCount)
@@ -842,7 +1042,7 @@ internal class LocalAssistantService : Service() {
     private fun publishMoveHistory() {
         val entries = moveHistory.map { record ->
             MoveHistoryEntry(record.moveNumber, record.player,
-                winrateDelta(record.player, record.beforeWinRate, record.afterWinRate))
+                winrateDelta(record.player, record.beforeWinRate, record.afterWinRate), record.move)
         }
         publishState { it.copy(moveHistory = entries) }
     }
@@ -878,9 +1078,11 @@ internal class LocalAssistantService : Service() {
         moveHistory += MoveRecord(
             moveNumber = moveNumberCounter,
             player = detected.player,
+            move = detected.move,
             beforeWinRate = lastCompletedBlackWinRate,
             afterWinRate = null,
         )
+        advanceSideToMove(detected)
         if (moveHistory.size > MOVE_HISTORY_LIMIT) moveHistory.removeAt(0)
         publishMoveHistory()
     }
@@ -925,9 +1127,10 @@ internal class LocalAssistantService : Service() {
         val label = if (entry.player == 1) getString(R.string.assistant_color_black)
             else getString(R.string.assistant_color_white)
         val deltaText = entry.delta?.let { formatDelta(it) } ?: "—"
+        val coordinate = entry.move?.takeIf { it in 0 until 361 }?.let { " ${humanCoordinate(it)}" } ?: ""
         val text = TextView(this).apply {
             textSize = 11f
-            text = "$label ${entry.moveNumber}  $deltaText"
+            text = "$label ${entry.moveNumber}$coordinate  $deltaText"
         }
         val delta = entry.delta
         text.setTextColor(when {
@@ -947,9 +1150,14 @@ internal class LocalAssistantService : Service() {
         return "$sign${absTenths / 10}.${absTenths % 10}"
     }
 
+    /** Board coordinates as Go apps show them: A–T skipping I across, 1 at the top row. */
+    private fun humanCoordinate(point: Int): String =
+        "${COLUMN_LETTERS[point % 19]}${point / 19 + 1}"
+
     private fun applyPanelLayout() {
         if (!::controlView.isInitialized) return
         previewView.visibility = if (panelMinimized) View.GONE else View.VISIBLE
+        previewView.setScaleFactor(panelScale)
         minimizeButton.setText(if (panelMinimized) R.string.assistant_restore else R.string.assistant_minimize)
         if (::moveListPanel.isInitialized) renderMoveList(renderedMoveHistory)
         windowManager.updateViewLayout(controlView, controlParams)
@@ -1016,6 +1224,8 @@ internal class LocalAssistantService : Service() {
             scanIntervalMs = AssistantPreferences.scanIntervalMs(this).toLong()
             panelRecapture = AssistantPreferences.panelRecapture(this)
             hintMode = AssistantPreferences.hintMode(this)
+            sideToMove = AssistantPreferences.nextPlayer(this)
+            panelScale = AssistantPreferences.panelScale(this)
             resetRefinement()
             resetRecognition()
             // The user switched games/apps; the previous rectangle belongs to the old board.
@@ -1098,6 +1308,8 @@ internal class LocalAssistantService : Service() {
         // Move/win-rate history kept in memory; the panel only shows the most recent entries.
         private const val MOVE_HISTORY_LIMIT = 80
         private const val MOVE_HISTORY_DISPLAY = 10
+        // Go coordinates skip the letter I.
+        private const val COLUMN_LETTERS = "ABCDEFGHJKLMNOPQRST"
         private const val EXTRA_RESULT_CODE = "result_code"
         private const val EXTRA_RESULT_DATA = "result_data"
         private const val ACTION_START = "io.github.zhzy0077.katadroid.assistant.START"

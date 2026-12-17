@@ -32,10 +32,15 @@ internal object AssistantPreferences {
     private const val SCAN_INTERVAL_MS = "scan_interval_ms"
     private const val PANEL_RECAPTURE = "panel_recapture"
     private const val HINT_MODE = "hint_mode"
+    private const val PANEL_SCALE = "panel_scale"
 
     const val DEFAULT_SCAN_INTERVAL_MS = 350
     const val MIN_SCAN_INTERVAL_MS = 100
     const val MAX_SCAN_INTERVAL_MS = 2000
+
+    const val DEFAULT_PANEL_SCALE = 1f
+    const val MIN_PANEL_SCALE = 0.6f
+    const val MAX_PANEL_SCALE = 2.4f
 
     private fun preferences(context: Context) = context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
 
@@ -106,5 +111,16 @@ internal object AssistantPreferences {
 
     fun setHintMode(context: Context, mode: AssistantHintMode) {
         preferences(context).edit { putString(HINT_MODE, mode.name) }
+    }
+
+    /** Size multiplier of the floating panel, dragged with its resize handle. */
+    fun panelScale(context: Context): Float =
+        preferences(context).getFloat(PANEL_SCALE, DEFAULT_PANEL_SCALE)
+            .coerceIn(MIN_PANEL_SCALE, MAX_PANEL_SCALE)
+
+    fun setPanelScale(context: Context, value: Float) {
+        preferences(context).edit {
+            putFloat(PANEL_SCALE, value.coerceIn(MIN_PANEL_SCALE, MAX_PANEL_SCALE))
+        }
     }
 }

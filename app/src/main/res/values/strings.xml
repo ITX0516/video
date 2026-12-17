@@ -298,4 +298,11 @@
     <string name="assistant_move_list_title">Win-rate changes</string>
     <string name="assistant_minimize">Minimize</string>
     <string name="assistant_restore">Restore</string>
+    <string name="assistant_export_sgf">SGF</string>
+    <string name="assistant_resize">Resize</string>
+    <string name="assistant_export_unsupported">Game record export supports 19×19 games only</string>
+    <string name="assistant_export_empty">No moves recorded yet</string>
+    <string name="assistant_export_saved">Record saved to %1$s</string>
+    <string name="assistant_export_failed">Export failed</string>
+    <string name="assistant_export_downloads">Downloads/%1$s</string>
 </resources>
